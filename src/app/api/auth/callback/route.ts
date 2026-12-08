@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/auth/supabaseClient.server';
+import { createServerClient } from '@supabase/ssr';
+import { getSupabaseServerConfig } from '@/lib/supabase/serverConfig';
 import { ensurePublicUserFromAuth } from '@/lib/users/ensurePublicUser';
 
 export const runtime = 'nodejs';
@@ -20,9 +21,8 @@ export async function GET(request: NextRequest) {
     host: request.headers.get('host'),
   });
 
-  // Get the site URL with proper fallback
-  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ||
-    (process.env.NEXT_PUBLIC_APP_URL || 'https://rudolpho-chat.de');
+  // Preserve the host that started PKCE (www and apex have separate cookie jars).
+  const siteUrl = request.nextUrl.origin;
   console.info('[AuthCallback] siteUrl for redirect', { siteUrl });
 
   if (error) {
@@ -40,7 +40,18 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const supabase = createClient();
+    const config = getSupabaseServerConfig();
+    if (!config) throw new Error('Supabase server configuration missing');
+    const redirectUrl = new URL('/dashboard?status=success', siteUrl);
+    const response = NextResponse.redirect(redirectUrl);
+    const supabase = createServerClient(config.url, config.anonKey, {
+      cookies: {
+        getAll: () => request.cookies.getAll(),
+        setAll: (cookies) => {
+          cookies.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
+        },
+      },
+    });
     console.info('[AuthCallback] Supabase client created, exchanging code for session');
 
     // Exchange the authorization code for a session
@@ -74,9 +85,8 @@ export async function GET(request: NextRequest) {
         }
       }
 
-      const redirectUrl = new URL('/dashboard?status=success', siteUrl);
       console.info('[AuthCallback] Success, redirecting to', { redirectUrl: redirectUrl.toString() });
-      return NextResponse.redirect(redirectUrl);
+      return response;
     }
 
     console.error('[AuthCallback] No session received after code exchange');
