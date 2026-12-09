@@ -15,6 +15,7 @@ import { TelegramIntegrationPanel } from '@/components/dashboard/TelegramIntegra
 import { authedFetch } from '@/lib/auth/authedFetch';
 
 import isEqual from 'lodash.isequal';
+import { applyDocumentLocale } from '@/config/i18n';
 
 // Define a type for personality with childhoodExperiences having a proper index signature
 // Example:
@@ -132,17 +133,6 @@ function DashboardContent() {
     }>,
     transparencyMode: false,
   });
-  const [commentSettings, setCommentSettings] = useState({
-    active: false,
-    duration: { from: '09:00', until: '22:00' },
-    productLinks: [] as Array<{
-      id: string;
-      url: string;
-      actionType: string;
-      sendingBehavior: string;
-    }>,
-    transparencyMode: false,
-  });
   const [instagramConnected, setInstagramConnected] = useState(false);
   const [dashboardTab, setDashboardTab] = useState<'live' | 'craft'>('live');
   const [telegramConnected, setTelegramConnected] = useState(false);
@@ -174,6 +164,18 @@ function DashboardContent() {
   // Unsaved changes dialog hooks
   const [lastLoadedPersona, setLastLoadedPersona] = useState<typeof personality>(personality);
   const [pendingPersonaId, setPendingPersonaId] = useState<string | null>(null);
+  // Review #17: DM autorespond switch is server state (loaded + saved via /api/autorespond-settings).
+  const [autorespondLoaded, setAutorespondLoaded] = useState(false);
+  const [autorespondSaving, setAutorespondSaving] = useState(false);
+  const [autorespondStatus, setAutorespondStatus] = useState<{ kind: 'saved' | 'error'; text: string } | null>(null);
+  // Review #18: id of the persona whose data is currently in the form (prevents reload-over-edits).
+  const loadedPersonaIdRef = useRef<string>('');
+  // Review #19: latest-value refs + save serialization (see handleSavePersona).
+  const personalityRef = useRef(personality);
+  const productLinksRef = useRef(productLinks);
+  const currentPersonaIdRef = useRef<string | null>(null);
+  const saveInFlightRef = useRef<Promise<void> | null>(null);
+  const saveQueuedRef = useRef(false);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
   const [currentPersonaId, setCurrentPersonaId] = useState<string | null>(null);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
@@ -566,11 +568,12 @@ function DashboardContent() {
       });
       console.log('Received response from /api/generate-persona:', res);
       if (!res.ok) {
-        const errorData = await res.json();
+        const errorData = await res.json().catch(() => ({}));
         if (errorData.safetyIssue) {
           throw new Error(errorData.message || `Content safety check failed: ${errorData.safetyIssue}`);
         }
-        throw new Error('Failed to generate persona');
+        // 400 prompt too long, 401 signed out, 402 out of credits, 429 daily limit
+        throw new Error(errorData.message || errorData.error || 'Failed to generate persona');
       }
       const data = await res.json();
       console.log('Parsed JSON from /api/generate-persona:', data);
@@ -954,6 +957,7 @@ function DashboardContent() {
             if (response.ok) {
               const { locale } = await response.json();
               setCurrentLocale(locale);
+              applyDocumentLocale(locale);
             }
           } catch (error) {
             console.error('Error loading user locale:', error);
@@ -1043,114 +1047,148 @@ function DashboardContent() {
     }
   }, [searchParams]);
 
-  const handleSavePersona = useCallback(async () => {
-    setSaving(true);
-    setSaveMessage(null);
-    try {
-      let userId: string = personality.userId ?? '';
-      if (!userId) {
-        // Get userId from Supabase session
-        const { createClient } = await import('@/lib/auth/supabaseClient.client');
-        const supabase = createClient();
-        
-        const { data, error } = await supabase.auth.getSession();
-        if (error || !data.session?.user?.id) {
-          alert(t('dashboard.noUserLoggedIn'));
-          setSaving(false);
-          return;
-        }
-        userId = data.session.user.id as string;
-        console.log('Fetched userId from session:', userId);
+  // Review #19: saves read the LATEST form state through refs (never a stale render closure)
+  // and are serialized: a save requested while one is in flight is coalesced into one follow-up
+  // save. This prevents duplicate creates and out-of-order PATCHes overwriting newer edits.
+  personalityRef.current = personality;
+  productLinksRef.current = productLinks;
+  currentPersonaIdRef.current = currentPersonaId;
+
+  const performSavePersona = useCallback(async () => {
+    const personalitySnapshot = personalityRef.current;
+    const productLinksSnapshot = productLinksRef.current;
+    const personaIdAtStart = currentPersonaIdRef.current;
+    let savedPersonaId: string | null = personaIdAtStart;
+    let userId: string = personalitySnapshot.userId ?? '';
+    if (!userId) {
+      const { createClient } = await import('@/lib/auth/supabaseClient.client');
+      const supabase = createClient();
+      const { data, error } = await supabase.auth.getSession();
+      if (error || !data.session?.user?.id) {
+        alert(t('dashboard.noUserLoggedIn'));
+        return;
       }
-      
-      // Create the persona data structure
-      const personaData: PersonaData = {
-        personality: { ...personality, userId },
-        productLinks: productLinks,
-        transparencyMode: personality.transparencyMode
-      };
-      console.log('Saving persona data:', JSON.stringify(personaData, null, 2));
-      console.log('Personality name being saved:', personality.name);
-      console.log('Full personality object being saved:', JSON.stringify(personality, null, 2));
-      
-      let responseJson: { persona?: { id: string } } | null = null;
-      let isNewPersona = false;
-      
-      if (currentPersonaId) {
-        // Edit existing persona
-        console.log('Editing persona:', currentPersonaId, personaData);
-        const res = await authedFetch('/api/edit-persona', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ personaId: currentPersonaId, userId, data: personaData }),
-        });
-        responseJson = await res.json();
-        console.log('Edit persona response:', responseJson);
-        if (!res.ok) throw new Error('Failed to edit persona');
-        setSaveMessage(String(t('dashboard.personaUpdated') || 'AI-Chatbot updated!'));
-      } else {
-        // Create new persona
-        const personaData: PersonaData = {
-          personality: { ...personality, userId },
-          productLinks: productLinks,
-          transparencyMode: personality.transparencyMode
-        };
-        console.log('Saving persona:', personaData);
-        console.log('Name in personaData.personality.name:', personaData.personality.name);
-        const res = await authedFetch('/api/save-persona', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId, data: personaData }),
-        });
-        responseJson = await res.json();
-        console.log('Save persona response:', responseJson);
-        if (!res.ok) throw new Error('Failed to save persona');
-        setSaveMessage(String(t('dashboard.personaSaved') || 'AI-Chatbot saved!'));
-        isNewPersona = true;
-      }
-      
-      // Store current selection before fetching personas
-      const currentSelection = selectedPersonaId;
-      console.log('About to fetch personas after save...');
-      await fetchPersonas();
-      console.log('Finished fetching personas after save');
-      
-      // For new personas, ensure we keep the current persona selected
-      // For existing personas, restore the original selection
-      if (isNewPersona && responseJson?.persona?.id) {
-        // This was a new persona, keep it selected
-        const newPersonaId = String(responseJson.persona.id);
-        console.log('Setting new persona as selected:', newPersonaId);
-        setSelectedPersonaId(newPersonaId);
-        setCurrentPersonaId(newPersonaId);
-      } else if (currentSelection) {
-        // This was an edit, restore the original selection
-        console.log('Restoring original selection:', currentSelection);
-        setSelectedPersonaId(currentSelection);
-        setCurrentPersonaId(currentSelection);
-      }
-      
-      // Force a re-render of the combobox by updating the personas list
-      console.log('Current personas after save:', personas);
-      console.log('Selected persona ID after save:', selectedPersonaId);
-      
-      // Update lastLoadedPersona to prevent unsaved changes dialog from appearing
-      setLastLoadedPersona({ ...personality });
-      
-      // Ensure the combobox shows the correct selection
-      setTimeout(() => {
-        console.log('Final check - personas:', personas);
-        console.log('Final check - selectedPersonaId:', selectedPersonaId);
-        console.log('Final check - currentPersonaId:', currentPersonaId);
-      }, 100);
-    } catch (err) {
-      console.error('Error saving persona:', err);
-      alert('dashboard.saveError');
-      // Do not set a green message on error
-    } finally {
-      setSaving(false);
+      userId = data.session.user.id as string;
     }
-  }, [personality, productLinks, fetchPersonas, currentPersonaId, t, selectedPersonaId, personas]);
+
+    const personaData: PersonaData = {
+      personality: { ...personalitySnapshot, userId },
+      productLinks: productLinksSnapshot,
+      transparencyMode: personalitySnapshot.transparencyMode
+    };
+
+    if (personaIdAtStart) {
+      const res = await authedFetch('/api/edit-persona', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ personaId: personaIdAtStart, userId, data: personaData }),
+      });
+      if (!res.ok) throw new Error('Failed to edit persona');
+      setSaveMessage(String(t('dashboard.personaUpdated') || 'AI-Chatbot updated!'));
+    } else {
+      const res = await authedFetch('/api/save-persona', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, data: personaData }),
+      });
+      const responseJson: { persona?: { id: string } } | null = await res.json().catch(() => null);
+      if (!res.ok) throw new Error('Failed to save persona');
+      setSaveMessage(String(t('dashboard.personaSaved') || 'AI-Chatbot saved!'));
+      if (responseJson?.persona?.id && currentPersonaIdRef.current === personaIdAtStart) {
+        // The form already holds the saved data: select the new persona before the list refresh
+        // so fetchPersonas keeps it selected instead of auto-selecting (and loading) another one.
+        const savedId = String(responseJson.persona.id);
+        currentPersonaIdRef.current = savedId;
+        savedPersonaId = savedId;
+        loadedPersonaIdRef.current = savedId;
+        setSelectedPersonaId(savedId);
+        setCurrentPersonaId(savedId);
+      }
+    }
+
+    // fetchPersonas keeps the existing selection, and the selection effect never reloads the
+    // persona already in the form, so a list refresh cannot overwrite an active edit.
+    await fetchPersonas();
+
+    // Mark exactly the saved snapshot as clean; edits typed during the save stay "unsaved".
+    if (savedPersonaId && loadedPersonaIdRef.current === savedPersonaId) {
+      setLastLoadedPersona({ ...personalitySnapshot });
+    }
+  }, [fetchPersonas, t]);
+
+  const handleSavePersona = useCallback(async () => {
+    if (saveInFlightRef.current) {
+      saveQueuedRef.current = true;
+      return saveInFlightRef.current;
+    }
+    const run = (async () => {
+      setSaving(true);
+      setSaveMessage(null);
+      try {
+        do {
+          saveQueuedRef.current = false;
+          await performSavePersona();
+        } while (saveQueuedRef.current);
+      } catch (err) {
+        saveQueuedRef.current = false;
+        console.error('Error saving persona:', err);
+        alert(t('dashboard.saveError'));
+      } finally {
+        saveInFlightRef.current = null;
+        setSaving(false);
+      }
+    })();
+    saveInFlightRef.current = run;
+    return run;
+  }, [performSavePersona, t]);
+
+  useEffect(() => {
+    if (checkingSession) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await authedFetch('/api/autorespond-settings');
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        const data: { dmAutorespond: boolean } = await res.json();
+        if (!cancelled) {
+          setDmSettings((prev) => ({ ...prev, active: Boolean(data.dmAutorespond) }));
+          setAutorespondLoaded(true);
+        }
+      } catch (error) {
+        console.error('Failed to load autorespond settings:', error);
+        if (!cancelled) setAutorespondStatus({ kind: 'error', text: t('dashboard.autorespondSaveFailed') });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkingSession]);
+
+  const handleToggleDmAutorespond = useCallback(async () => {
+    if (!autorespondLoaded || autorespondSaving) return;
+    const next = !dmSettings.active;
+    setDmSettings((prev) => ({ ...prev, active: next }));
+    setAutorespondSaving(true);
+    setAutorespondStatus(null);
+    try {
+      const res = await authedFetch('/api/autorespond-settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dmAutorespond: next }),
+      });
+      if (!res.ok) throw new Error(`status ${res.status}`);
+      const data: { dmAutorespond: boolean } = await res.json();
+      setDmSettings((prev) => ({ ...prev, active: Boolean(data.dmAutorespond) }));
+      setAutorespondStatus({ kind: 'saved', text: t('dashboard.autorespondSaved') });
+    } catch (error) {
+      console.error('Failed to save autorespond setting:', error);
+      setDmSettings((prev) => ({ ...prev, active: !next })); // revert to the server state
+      setAutorespondStatus({ kind: 'error', text: t('dashboard.autorespondSaveFailed') });
+    } finally {
+      setAutorespondSaving(false);
+    }
+  }, [autorespondLoaded, autorespondSaving, dmSettings.active, t]);
 
   const loadPersonaById = useCallback(async (id: string) => {
     if (!id) return;
@@ -1182,6 +1220,7 @@ function DashboardContent() {
             setLastLoadedPersona(oldPersonality);
           }
           
+          loadedPersonaIdRef.current = String(id);
           setSelectedPersonaId(String(id));
           setCurrentPersonaId(String(id));
         } else {
@@ -1210,6 +1249,8 @@ function DashboardContent() {
   // Load full persona when selectedPersonaId is set (e.g. from fetchPersonas auto-select)
   useEffect(() => {
     if (!selectedPersonaId || !personas.length) return;
+    // Never reload over the form when this persona is already loaded (e.g. personas list refresh).
+    if (selectedPersonaId === loadedPersonaIdRef.current) return;
     const persona = personas.find(p => String(p.id) === selectedPersonaId);
     if (persona) {
       loadPersonaById(selectedPersonaId);
@@ -1252,64 +1293,71 @@ function DashboardContent() {
   const NEW_PERSONA_OPTION_VALUE = '__new_persona__';
 
   // Make sure to install lodash.isequal: npm install lodash.isequal
-  const handlePersonaDropdownChange = async (id: string) => {
+  // Review #18: the selection changes only AFTER the unsaved-changes dialog is confirmed.
+  const startNewPersona = () => {
+    const emptyPersona: typeof personality = {
+      name: '',
+      description: '',
+      systemPrompt: '',
+      childhoodExperiences: {
+        personalDevelopment: [],
+        sexuality: [],
+        generalExperiences: [],
+        socialEnvironmentFriendships: [],
+        educationLearning: [],
+        familyRelationships: []
+      },
+      emotionalTriggers: [],
+      characterTraits: [],
+      positiveTraits: {
+        socialCommunicative: [],
+        professionalCognitive: [],
+        personalIntrinsic: []
+      },
+      negativeTraits: [],
+      areasOfInterest: [],
+      communicationStyle: {
+        tone: '',
+        wordChoice: '',
+        responsePatterns: '',
+        humor: {
+          humorEnabled: false,
+          humorTypes: [],
+          humorIntensity: '',
+          humorExclusionTopics: []
+        }
+      },
+      delayMin: 5,
+      delayMax: 10
+    };
+    setPersonality(emptyPersona);
+    setLastLoadedPersona(emptyPersona);
+    loadedPersonaIdRef.current = '';
+    setCurrentPersonaId(null);
+    setSelectedPersonaId('');
+    setProductLinks([]);
+  };
+
+  const applyPersonaSelection = async (id: string) => {
     if (id === NEW_PERSONA_OPTION_VALUE) {
-      setPersonality({
-        name: '',
-        description: '',
-        systemPrompt: '',
-        childhoodExperiences: {
-          personalDevelopment: [],
-          sexuality: [],
-          generalExperiences: [],
-          socialEnvironmentFriendships: [],
-          educationLearning: [],
-          familyRelationships: []
-        },
-        emotionalTriggers: [],
-        characterTraits: [],
-        positiveTraits: {
-          socialCommunicative: [],
-          professionalCognitive: [],
-          personalIntrinsic: []
-        },
-        negativeTraits: [],
-        areasOfInterest: [],
-        communicationStyle: {
-          tone: '',
-          wordChoice: '',
-          responsePatterns: '',
-          humor: {
-            humorEnabled: false,
-            humorTypes: [],
-            humorIntensity: '',
-            humorExclusionTopics: []
-          }
-        },
-        delayMin: 5,
-        delayMax: 10
-      });
-      setCurrentPersonaId(null);
-      setSelectedPersonaId('');
-      setProductLinks([]);
+      startNewPersona();
       return;
     }
-
-    // Add null check for the selected ID
     if (!id || id === 'null' || id === 'undefined') {
       console.warn('Invalid persona ID selected:', id);
       return;
     }
-    
-    setSelectedPersonaId(String(id));
-    setCurrentPersonaId(String(id));
-    // Only show unsaved changes dialog if current persona has meaningful content
+    await loadPersonaById(String(id)); // sets selected/current id only once loaded
+  };
+
+  const handlePersonaDropdownChange = async (id: string) => {
+    // Only ask when the current form has meaningful, unsaved content.
     if (!isEqual(personality, lastLoadedPersona) && !isPersonaEmpty(personality)) {
       setPendingPersonaId(id);
       setShowUnsavedDialog(true);
-    } else {
-      await loadPersonaById(id);
+      return;
     }
+    await applyPersonaSelection(id);
   };
 
   const handleDeletePersona = () => {
@@ -1566,10 +1614,14 @@ function DashboardContent() {
         {/* User Dropdown */}
         <div className="absolute top-6 right-8" ref={userDropdownRef}>
           <button
+            type="button"
             onClick={handleUserDropdownToggle}
+            aria-label={t('dashboard.a11y.accountMenu')}
+            aria-haspopup="menu"
+            aria-expanded={userDropdownOpen}
             className="flex items-center justify-center w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-all duration-200"
           >
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
               <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.5 20.25a8.25 8.25 0 1115 0v.25a.75.75 0 01-.75.75H5.25a.75.75 0 01-.75-.75v-.25z" />
             </svg>
           </button>
@@ -1629,7 +1681,6 @@ function DashboardContent() {
                   </svg>
                   <div>
                     <div className="font-medium">{t('dashboard.settings')}</div>
-                    <div className="text-xs text-gray-500">Einstellungen</div>
                   </div>
                 </button>
                 
@@ -1642,7 +1693,6 @@ function DashboardContent() {
                   </svg>
                   <div>
                     <div className="font-medium">{t('dashboard.logout')}</div>
-                    <div className="text-xs text-gray-500">Abmelden</div>
                   </div>
                 </button>
               </div>
@@ -1734,46 +1784,7 @@ function DashboardContent() {
             {/* Show New Persona button only when an existing persona is displayed and not all fields are empty */}
             {currentPersonaId && !areAllFieldsEmpty() && (
               <button
-                onClick={() => {
-                  setPersonality({
-                    name: '',
-                    description: '',
-                    systemPrompt: '',
-                    childhoodExperiences: {
-                      personalDevelopment: [],
-                      sexuality: [],
-                      generalExperiences: [],
-                      socialEnvironmentFriendships: [],
-                      educationLearning: [],
-                      familyRelationships: []
-                    },
-                    emotionalTriggers: [],
-                    characterTraits: [],
-                    positiveTraits: {
-                      socialCommunicative: [],
-                      professionalCognitive: [],
-                      personalIntrinsic: []
-                    },
-                    negativeTraits: [],
-                    areasOfInterest: [],
-                    communicationStyle: {
-                      tone: '',
-                      wordChoice: '',
-                      responsePatterns: '',
-                      humor: {
-                        humorEnabled: false,
-                        humorTypes: [],
-                        humorIntensity: '',
-                        humorExclusionTopics: []
-                      }
-                    },
-                    delayMin: 5,
-                    delayMax: 10
-                  });
-                  setCurrentPersonaId(null);
-                  setSelectedPersonaId('');
-                  setProductLinks([]);
-                }}
+                onClick={() => handlePersonaDropdownChange(NEW_PERSONA_OPTION_VALUE)}
                 className="border border-white text-white font-semibold py-2 px-4 rounded-lg hover:bg-white hover:text-indigo-700 transition shadow-none bg-transparent"
               >
                 {t('dashboard.newPersona')}
@@ -1785,14 +1796,22 @@ function DashboardContent() {
           <div className="space-y-6">
             {/* Basic Info */}
             <div className="mb-6">
+              <label htmlFor="persona-name" className="block text-sm font-medium mb-1">
+                {t('dashboard.a11y.personaNameLabel')}
+              </label>
               <input
+                id="persona-name"
                 type="text"
                 placeholder={t('dashboard.personality.placeholder.name')}
                 className="w-full p-2 border rounded mb-2 text-blue-900 bg-blue-50"
                 value={personality.name || ''}
                 onChange={e => setPersonality(prev => ({ ...prev, name: e.target.value }))}
               />
+              <label htmlFor="persona-description" className="block text-sm font-medium mb-1">
+                {t('dashboard.a11y.personaDescriptionLabel')}
+              </label>
               <textarea
+                id="persona-description"
                 placeholder={t('dashboard.personality.placeholder.description')}
                 className="w-full p-2 border rounded h-20 text-blue-900 bg-blue-50"
                 value={personality.description || ''}
@@ -1836,6 +1855,8 @@ function DashboardContent() {
                       {t(`dashboard.personality.${section}`)}
                     </h3>
                     <button
+                      type="button"
+                      aria-label={t('dashboard.a11y.addTo', { section: t(`dashboard.personality.${section}`) })}
                       onClick={() => {
                         openAddModal(
                           t(`dashboard.personality.${section}`),
@@ -1859,12 +1880,16 @@ function DashboardContent() {
                         <span>{item}</span>
                         <div className="flex gap-2">
                           <button
+                            type="button"
+                            aria-label={t('dashboard.a11y.removeItem', { item: item || '' })}
                             onClick={() => removeItem(idx)}
                             className="text-red-500 hover:text-red-700 text-2xl ml-2"
                           >
                             ×
                           </button>
                           <button
+                            type="button"
+                            aria-label={t('dashboard.a11y.editItem', { item: item || '' })}
                             onClick={() => {
                               setEditingValue({
                                 section,
@@ -1876,7 +1901,7 @@ function DashboardContent() {
                               setEditValueModalOpen(true);
                             }}
                             className="text-blue-500 hover:text-blue-700 text-sm px-2 py-1 rounded hover:bg-blue-500 hover:text-white transition-colors"
-                            title="Edit"
+                            title={tCommon('edit')}
                           >
                             ✏️
                           </button>
@@ -1893,6 +1918,8 @@ function DashboardContent() {
               <div className="flex items-center gap-2 mb-2">
                 <h3 className="font-medium">Character Traits</h3>
                 <button
+                  type="button"
+                  aria-label={t('dashboard.a11y.addTo', { section: 'Character Traits' })}
                   onClick={() => {
                     openAddModal(
                       'Character Traits',
@@ -1921,6 +1948,8 @@ function DashboardContent() {
                     {trait}
                     <div className="flex gap-1 ml-2">
                       <button
+                        type="button"
+                        aria-label={t('dashboard.a11y.editItem', { item: trait || '' })}
                         onClick={() => {
                           setEditingValue({
                             section: 'characterTraits',
@@ -1932,11 +1961,13 @@ function DashboardContent() {
                           setEditValueModalOpen(true);
                         }}
                         className="text-blue-500 hover:text-blue-700 text-xs px-1 py-0.5 rounded hover:bg-blue-500 hover:text-white transition-colors"
-                        title="Edit"
+                        title={tCommon('edit')}
                       >
                         ✏️
                       </button>
                       <button
+                        type="button"
+                        aria-label={t('dashboard.a11y.removeItem', { item: trait || '' })}
                         className="text-red-500 hover:text-red-700 text-2xl px-1 py-0.5 rounded hover:bg-red-500 hover:text-white transition-colors"
                         onClick={() => {
                           setPersonality(prev => ({
@@ -1944,7 +1975,7 @@ function DashboardContent() {
                             characterTraits: prev.characterTraits.filter((_, idx) => idx !== index)
                           }));
                         }}
-                        title="Delete"
+                        title={tCommon('delete')}
                       >
                         ×
                       </button>
@@ -1962,6 +1993,8 @@ function DashboardContent() {
                   <div className="flex items-center gap-2 mb-1">
                     <h4 className="text-sm font-medium text-gray-500">Personal & Intrinsic</h4>
                     <button
+                      type="button"
+                      aria-label={t('dashboard.a11y.addTo', { section: 'Personal & Intrinsic' })}
                       onClick={() => {
                         openAddModal(
                           'Personal & Intrinsic',
@@ -1990,6 +2023,8 @@ function DashboardContent() {
                         {trait}
                         <div className="flex gap-1 ml-2">
                           <button
+                            type="button"
+                            aria-label={t('dashboard.a11y.editItem', { item: trait || '' })}
                             onClick={() => {
                               setEditingValue({
                                 section: 'personalIntrinsic',
@@ -2001,11 +2036,13 @@ function DashboardContent() {
                               setEditValueModalOpen(true);
                             }}
                             className="text-blue-500 hover:text-blue-700 text-xs px-1 py-0.5 rounded hover:bg-blue-500 hover:text-white transition-colors"
-                            title="Edit"
+                            title={tCommon('edit')}
                           >
                             ✏️
                           </button>
                           <button
+                            type="button"
+                            aria-label={t('dashboard.a11y.removeItem', { item: trait || '' })}
                             onClick={() => {
                               setPersonality(prev => ({
                                 ...prev,
@@ -2016,7 +2053,7 @@ function DashboardContent() {
                               }));
                             }}
                             className="text-red-500 hover:text-red-700 text-2xl px-1 py-0.5 rounded hover:bg-red-500 hover:text-white transition-colors"
-                            title="Delete"
+                            title={tCommon('delete')}
                           >
                             ×
                           </button>
@@ -2029,6 +2066,8 @@ function DashboardContent() {
                   <div className="flex items-center gap-2 mb-1">
                     <h4 className="text-sm font-medium text-gray-500">Social & Communicative</h4>
                     <button
+                      type="button"
+                      aria-label={t('dashboard.a11y.addTo', { section: 'Social & Communicative' })}
                       onClick={() => {
                         openAddModal(
                           'Social & Communicative',
@@ -2056,6 +2095,8 @@ function DashboardContent() {
                       <span key={index} className="bg-blue-100 text-blue-900 px-3 py-1 rounded-full text-sm flex items-center">
                         {trait}
                         <button
+                          type="button"
+                          aria-label={t('dashboard.a11y.removeItem', { item: trait || '' })}
                           onClick={() => {
                             setPersonality(prev => ({
                               ...prev,
@@ -2077,6 +2118,8 @@ function DashboardContent() {
                   <div className="flex items-center gap-2 mb-1">
                     <h4 className="text-sm font-medium text-gray-500">{t('dashboard.personality.professionalCognitive')}</h4>
                     <button
+                      type="button"
+                      aria-label={t('dashboard.a11y.addTo', { section: t('dashboard.personality.professionalCognitive') })}
                       onClick={() => {
                         openAddModal(
                           t('dashboard.personality.professionalCognitive'),
@@ -2104,6 +2147,8 @@ function DashboardContent() {
                       <span key={index} className="bg-purple-100 text-purple-900 px-3 py-1 rounded-full text-sm flex items-center">
                         {trait}
                         <button
+                          type="button"
+                          aria-label={t('dashboard.a11y.removeItem', { item: trait || '' })}
                           onClick={() => {
                             setPersonality(prev => ({
                               ...prev,
@@ -2129,6 +2174,8 @@ function DashboardContent() {
               <div className="flex items-center gap-2 mb-2">
                 <h3 className="font-medium">{t('dashboard.personality.negativeTraits')}</h3>
                 <button
+                  type="button"
+                  aria-label={t('dashboard.a11y.addTo', { section: t('dashboard.personality.negativeTraits') })}
                   onClick={() => {
                     openAddModal(
                       t('dashboard.personality.negativeTraits'),
@@ -2154,6 +2201,8 @@ function DashboardContent() {
                     {trait}
                     <div className="flex gap-1 ml-2">
                       <button
+                        type="button"
+                        aria-label={t('dashboard.a11y.editItem', { item: trait || '' })}
                         onClick={() => {
                           setEditingValue({
                             section: 'negativeTraits',
@@ -2165,11 +2214,13 @@ function DashboardContent() {
                           setEditValueModalOpen(true);
                         }}
                         className="text-blue-500 hover:text-blue-700 text-xs px-1 py-0.5 rounded hover:bg-blue-500 hover:text-white transition-colors"
-                        title="Edit"
+                        title={tCommon('edit')}
                       >
                         ✏️
                       </button>
                       <button
+                        type="button"
+                        aria-label={t('dashboard.a11y.removeItem', { item: trait || '' })}
                         onClick={() => {
                           setPersonality(prev => ({
                             ...prev,
@@ -2177,7 +2228,7 @@ function DashboardContent() {
                           }));
                         }}
                         className="text-red-500 hover:text-red-700 text-2xl px-1 py-0.5 rounded hover:bg-red-500 hover:text-white transition-colors"
-                        title="Delete"
+                        title={tCommon('delete')}
                       >
                         ×
                       </button>
@@ -2192,6 +2243,8 @@ function DashboardContent() {
               <div className="flex items-center gap-2 mb-2">
                 <h3 className="font-medium">{t('dashboard.personality.areasOfInterest')}</h3>
                 <button
+                  type="button"
+                  aria-label={t('dashboard.a11y.addTo', { section: t('dashboard.personality.areasOfInterest') })}
                   onClick={() => {
                     openAddModal(
                       t('dashboard.personality.areasOfInterest'),
@@ -2217,6 +2270,8 @@ function DashboardContent() {
                     {interest}
                     <div className="flex gap-1 ml-2">
                       <button
+                        type="button"
+                        aria-label={t('dashboard.a11y.editItem', { item: interest || '' })}
                         onClick={() => {
                           setEditingValue({
                             section: 'areasOfInterest',
@@ -2228,11 +2283,13 @@ function DashboardContent() {
                           setEditValueModalOpen(true);
                         }}
                         className="text-blue-500 hover:text-blue-700 text-xs px-1 py-0.5 rounded hover:bg-blue-500 hover:text-white transition-colors"
-                        title="Edit"
+                        title={tCommon('edit')}
                       >
                         ✏️
                       </button>
                       <button
+                        type="button"
+                        aria-label={t('dashboard.a11y.removeItem', { item: interest || '' })}
                         onClick={() => {
                           setPersonality(prev => ({
                             ...prev,
@@ -2240,7 +2297,7 @@ function DashboardContent() {
                           }));
                         }}
                         className="text-red-500 hover:text-red-700 text-2xl px-1 py-0.5 rounded hover:bg-red-500 hover:text-white transition-colors"
-                        title="Delete"
+                        title={tCommon('delete')}
                       >
                         ×
                       </button>
@@ -2255,6 +2312,8 @@ function DashboardContent() {
               <div className="flex items-center gap-2 mb-2">
                 <h3 className="font-medium">{t('dashboard.personality.emotionalTriggers')}</h3>
                 <button
+                  type="button"
+                  aria-label={t('dashboard.a11y.addTo', { section: t('dashboard.personality.emotionalTriggers') })}
                   onClick={() => {
                     openAddModal(
                       t('dashboard.personality.emotionalTriggers'),
@@ -2280,6 +2339,8 @@ function DashboardContent() {
                     <span>{trigger}</span>
                     <div className="flex items-center gap-1">
                       <button
+                        type="button"
+                        aria-label={t('dashboard.a11y.editItem', { item: trigger || '' })}
                         onClick={() => {
                           setEditingValue({
                             section: 'emotionalTriggers',
@@ -2291,11 +2352,13 @@ function DashboardContent() {
                           setEditValueModalOpen(true);
                         }}
                         className="text-blue-500 text-xs px-1 py-0.5 rounded"
-                        title="Edit"
+                        title={tCommon('edit')}
                       >
                         ✏️
                       </button>
                       <button
+                        type="button"
+                        aria-label={t('dashboard.a11y.removeItem', { item: trigger || '' })}
                         onClick={() => {
                           setPersonality(prev => ({
                             ...prev,
@@ -2303,7 +2366,7 @@ function DashboardContent() {
                           }));
                         }}
                         className="text-red-500 text-2xl px-1 py-0.5 rounded"
-                        title="Delete"
+                        title={tCommon('delete')}
                       >
                         ×
                       </button>
@@ -2375,6 +2438,8 @@ function DashboardContent() {
                       <div className="flex items-center gap-2 mb-1">
                         <label className="block text-xs text-gray-500">Humor Types</label>
                         <button
+                          type="button"
+                          aria-label={t('dashboard.a11y.addTo', { section: 'Humor Types' })}
                           onClick={() => {
                             openAddModal(
                               'Humor Types',
@@ -2405,6 +2470,8 @@ function DashboardContent() {
                           <span key={index} className="bg-pink-100 text-pink-900 px-2 py-1 rounded text-xs flex items-center">
                             {type}
                             <button
+                              type="button"
+                              aria-label={t('dashboard.a11y.removeItem', { item: type || '' })}
                               onClick={() => {
                                 setPersonality(prev => ({
                                   ...prev,
@@ -2444,6 +2511,8 @@ function DashboardContent() {
                       <div className="flex items-center gap-2 mb-1">
                         <label className="block text-xs text-gray-500">Humor Exclusion Topics</label>
                         <button
+                          type="button"
+                          aria-label={t('dashboard.a11y.addTo', { section: 'Humor Exclusion Topics' })}
                           onClick={() => {
                             openAddModal(
                               'Humor Exclusion Topics',
@@ -2474,6 +2543,8 @@ function DashboardContent() {
                           <span key={index} className="bg-gray-100 text-gray-900 px-2 py-1 rounded text-xs flex items-center">
                             {topic}
                             <button
+                              type="button"
+                              aria-label={t('dashboard.a11y.removeItem', { item: topic || '' })}
                               onClick={() => {
                                 setPersonality(prev => ({
                                   ...prev,
@@ -2584,9 +2655,25 @@ function DashboardContent() {
                   onClick={handleSavePersona}
                   disabled={saving}
                 >
-                  {saving ? tCommon('loading') : 'Save'}
+                  {saving ? tCommon('loading') : tCommon('save')}
                 </button>
               </div>
+              {(() => {
+                const saved = currentPersonaId ? personas.find(p => String(p.id) === String(currentPersonaId)) : undefined;
+                if (!saved || saved.active) return null;
+                return (
+                  <div className="mt-4 flex flex-col gap-2 rounded-lg border border-yellow-400/40 bg-yellow-500/10 p-3 text-sm text-yellow-100 md:flex-row md:items-center md:justify-between" role="status">
+                    <span>{t('dashboard.personaNotLiveYet', { name: saved.name })}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleActivatePersona(saved.id)}
+                      className="rounded-lg bg-green-600 px-4 py-2 font-semibold text-white hover:bg-green-700"
+                    >
+                      {t('dashboard.activateNow')}
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -2640,7 +2727,9 @@ function DashboardContent() {
                 })()}
                 
                 <div className="flex items-center gap-4">
+                <label htmlFor="persona-select" className="sr-only">{t('dashboard.a11y.selectPersona')}</label>
                 <select
+                  id="persona-select"
                   className="p-2 border rounded text-black min-w-[220px]" // wider dropdown
                   value={selectedPersonaId || NEW_PERSONA_OPTION_VALUE}
                   onChange={e => handlePersonaDropdownChange(e.target.value)}
@@ -2665,18 +2754,20 @@ function DashboardContent() {
                       <div className="flex items-center gap-4">
                         <div className="flex items-center gap-2">
                           <span 
+                            id="persona-active-label"
                             className="text-sm font-medium text-gray-400"
                             style={{
                               fontFamily: '"Inter", sans-serif',
                               fontWeight: '500'
                             }}
                           >
-                            active
+                            {t('dashboard.a11y.activeLabel')}
                           </span>
                           <button
                             type="button"
                             role="switch"
-                            aria-checked={selected.active}
+                            aria-checked={Boolean(selected.active)}
+                            aria-label={t('dashboard.a11y.activatePersona', { name: selected.name })}
                             onClick={() => handleActivatePersona(selected.id)}
                             className={`relative inline-flex h-6 w-12 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#f3aacb] border border-gray-300
                               ${selected.active ? 'bg-green-500' : 'bg-gray-300'}`}
@@ -2687,16 +2778,39 @@ function DashboardContent() {
                             />
                           </button>
                         </div>
-                        
+                        {/* Review #22: announce live-state changes to screen readers. */}
+                        <span className="sr-only" role="status" aria-live="polite">
+                          {selected.active
+                            ? t('dashboard.a11y.personaIsLive', { name: selected.name })
+                            : t('dashboard.a11y.personaIsNotLive', { name: selected.name })}
+                        </span>
                       </div>
                     );
                   }
                   return null;
                 })()}
                 </div>
+                {/* Review #20: new personas start inactive; make the activation step explicit. */}
+                {!personas.some(p => p.active) && (
+                  <div className="mt-3 rounded-lg border border-yellow-400/40 bg-yellow-500/10 p-3 text-sm text-yellow-100">
+                    {t('dashboard.noLivePersonaHint')}
+                  </div>
+                )}
               </div>
             ) : (
-              <span className="text-gray-400">{t('dashboard.noPersonasYet')}</span>
+              <div className="flex flex-col items-start gap-3">
+                <span className="text-gray-400">{t('dashboard.noPersonasYet')}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDashboardTab('craft');
+                    handlePersonaDropdownChange(NEW_PERSONA_OPTION_VALUE);
+                  }}
+                  className="bg-gradient-to-r from-green-500 to-emerald-600 text-white font-bold py-2 px-4 rounded-lg hover:from-green-600 hover:to-emerald-700 transition-all"
+                >
+                  {t('dashboard.createPersonaCta')}
+                </button>
+              </div>
             )}
           </div>
           </>
@@ -2713,13 +2827,14 @@ function DashboardContent() {
               lineHeight: '1.2em',
               color: '#ffffff'
             }}>
-              {currentLocale === 'de' ? 'System-Prompt' : 'System Prompt'}
+              <label htmlFor="persona-system-prompt">{t('dashboard.systemPrompt.title')}</label>
             </h2>
             <p className="text-sm mb-4 opacity-80">
-              {currentLocale === 'de' ? 'Benutzerdefinierte Anweisungen zur Steuerung des Verhaltens und der Antworten der KI in Gesprächen.' : 'Custom instructions to guide the AI\'s behavior and responses in conversations.'}
+              {t('dashboard.systemPrompt.subtitle')}
             </p>
             <textarea
-              placeholder={currentLocale === 'de' ? 'Geben Sie einen benutzerdefinierten System-Prompt ein, um das Verhalten und die Antworten der KI zu steuern...' : 'Enter a custom system prompt to guide the AI\'s behavior and responses...'}
+              id="persona-system-prompt"
+              placeholder={t('dashboard.systemPrompt.placeholder')}
               className="w-full p-3 border rounded text-blue-900 bg-blue-50 min-h-[120px] resize-y"
               value={personality.systemPrompt || ''}
               onChange={e => setPersonality(prev => ({ ...prev, systemPrompt: e.target.value }))}
@@ -2748,8 +2863,10 @@ function DashboardContent() {
                 type="button"
                 role="switch"
                 aria-checked={dmSettings.active}
-                onClick={() => setDmSettings(prev => ({ ...prev, active: !prev.active }))}
-                className={`relative inline-flex h-6 w-12 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#f3aacb] border border-gray-300
+                aria-busy={autorespondSaving}
+                disabled={!autorespondLoaded || autorespondSaving}
+                onClick={handleToggleDmAutorespond}
+                className={`relative inline-flex h-6 w-12 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#f3aacb] border border-gray-300 disabled:opacity-60 disabled:cursor-wait
                   ${dmSettings.active ? 'bg-green-500' : 'bg-gray-300'}`}
               >
                 <span
@@ -2758,6 +2875,14 @@ function DashboardContent() {
                 />
               </button>
             </div>
+            {autorespondStatus && (
+              <p
+                role="status"
+                className={`-mt-2 mb-4 text-right text-sm ${autorespondStatus.kind === 'error' ? 'text-red-400' : 'text-green-400'}`}
+              >
+                {autorespondStatus.text}
+              </p>
+            )}
             <div className="space-y-4">
               {/* Delay of answers caption and duration fields */}
               <div className="mb-2">
@@ -2856,17 +2981,16 @@ function DashboardContent() {
                 id="comment-active"
                 type="button"
                 role="switch"
-                aria-checked={commentSettings?.active}
-                onClick={() => setCommentSettings(prev => ({ ...prev, active: !prev.active }))}
-                className={`relative inline-flex h-6 w-12 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#f3aacb] border border-gray-300
-                  ${commentSettings?.active ? 'bg-green-500' : 'bg-gray-300'}`}
+                aria-checked={false}
+                aria-disabled
+                disabled
+                title={t('dashboard.commentsAutorespondUnavailable')}
+                className="relative inline-flex h-6 w-12 items-center rounded-full border border-gray-300 bg-gray-300 opacity-50 cursor-not-allowed"
               >
-                <span
-                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200
-                    ${commentSettings?.active ? 'translate-x-6' : 'translate-x-1'}`}
-                />
+                <span className="inline-block h-5 w-5 translate-x-1 transform rounded-full bg-white shadow" />
               </button>
             </div>
+            <p className="-mt-2 mb-4 text-right text-sm text-gray-400">{t('dashboard.commentsAutorespondUnavailable')}</p>
             {/* Delay of answers caption and duration fields for comments */}
             <div className="mb-2">
               <span className="block font-semibold mb-1">{t('dashboard.delayOfResponse')}</span>
@@ -2964,6 +3088,7 @@ function DashboardContent() {
                   {/* Editable URL input */}
                   <input
                     type="url"
+                    aria-label={t('dashboard.a11y.productLinkUrl', { index: index + 1 })}
                     className="flex-1 p-2 border rounded text-black text-sm"
                     value={link.url}
                     onChange={(e) => {
@@ -2971,15 +3096,22 @@ function DashboardContent() {
                       const existing = newLinks[index];
                       if (!existing) return;
                       newLinks[index] = { ...existing, url: e.target.value };
+                      productLinksRef.current = newLinks;
                       setProductLinks(newLinks);
-                      // Auto-save the persona after changing product link
-                      setTimeout(() => handleSavePersona(), 100);
+                    }}
+                    onFocus={(e) => { e.currentTarget.dataset.initialValue = e.currentTarget.value; }}
+                    onBlur={(e) => {
+                      // Review #19: save once when the edit is finished, not per keystroke.
+                      if (e.currentTarget.value !== e.currentTarget.dataset.initialValue) {
+                        void handleSavePersona();
+                      }
                     }}
                     placeholder={t('dashboard.productLinks.placeholder')}
                   />
                   
                   {/* Action Type Combobox */}
                   <select
+                    aria-label={t('dashboard.a11y.productLinkActionType', { index: index + 1 })}
                     className="p-2 border rounded text-black text-sm min-w-[180px]"
                     value={link.actionType}
                     onChange={(e) => {
@@ -2987,9 +3119,9 @@ function DashboardContent() {
                       const existing = newLinks[index];
                       if (!existing) return;
                       newLinks[index] = { ...existing, actionType: e.target.value };
+                      productLinksRef.current = newLinks;
                       setProductLinks(newLinks);
-                      // Auto-save the persona after changing product link
-                      setTimeout(() => handleSavePersona(), 100);
+                      void handleSavePersona();
                     }}
                   >
                     <option value="buy">{t('dashboard.productLinks.actionTypes.userShouldBuy')}</option>
@@ -2999,6 +3131,7 @@ function DashboardContent() {
                   
                   {/* Sending Behavior Combobox */}
                   <select
+                    aria-label={t('dashboard.a11y.productLinkSendingBehavior', { index: index + 1 })}
                     className="p-2 border rounded text-black text-sm min-w-[200px]"
                     value={link.sendingBehavior}
                     onChange={(e) => {
@@ -3006,9 +3139,9 @@ function DashboardContent() {
                       const existing = newLinks[index];
                       if (!existing) return;
                       newLinks[index] = { ...existing, sendingBehavior: e.target.value };
+                      productLinksRef.current = newLinks;
                       setProductLinks(newLinks);
-                      // Auto-save the persona after changing product link
-                      setTimeout(() => handleSavePersona(), 100);
+                      void handleSavePersona();
                     }}
                   >
                     <option value="proactive">{t('dashboard.productLinks.sendingBehavior.proactive')}</option>
@@ -3017,15 +3150,19 @@ function DashboardContent() {
                   
                   {/* Edit Button */}
                   <button
+                    type="button"
+                    aria-label={t('dashboard.a11y.editItem', { item: link.url || '' })}
                     className="text-blue-500 hover:text-blue-700 px-3 py-2 border border-blue-500 rounded hover:bg-blue-500 hover:text-white transition-colors"
                     onClick={() => handleOpenEditModal(link)}
-                    title="Edit product link"
+                    title={tCommon('edit')}
                   >
                     ✏️
                   </button>
                   
                   {/* Delete Button */}
                   <button
+                    type="button"
+                    aria-label={t('dashboard.a11y.removeItem', { item: link.url || '' })}
                     className="text-red-500 hover:text-red-700 px-3 py-2 border border-red-500 rounded hover:bg-red-500 hover:text-white transition-colors"
                     onClick={() => {
                       const newLinks = productLinks.filter((_, i) => i !== index);
@@ -3051,7 +3188,13 @@ function DashboardContent() {
       {/* Action Buttons */}
       {saveMessage && <span className="ml-4 text-sm text-green-400">{saveMessage}</span>}
       {/* Unsaved changes dialog */}
-      <Dialog open={showUnsavedDialog} onOpenChange={setShowUnsavedDialog}>
+      <Dialog
+        open={showUnsavedDialog}
+        onOpenChange={(open) => {
+          setShowUnsavedDialog(open);
+          if (!open) setPendingPersonaId(null); // dismissing = cancel: selection and edits stay
+        }}
+      >
         <DialogContent className="bg-white text-black">
           <DialogHeader>
             <DialogTitle>{t('dashboard.unsavedChanges')}</DialogTitle>
@@ -3072,11 +3215,10 @@ function DashboardContent() {
             <button
               className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
               onClick={async () => {
+                const target = pendingPersonaId;
                 setShowUnsavedDialog(false);
-                if (pendingPersonaId) {
-                  await loadPersonaById(pendingPersonaId);
-                  setPendingPersonaId(null);
-                }
+                setPendingPersonaId(null);
+                if (target) await applyPersonaSelection(target);
               }}
             >
               {t('dashboard.continue')}

@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '@/drizzle';
 import {
   telegramChatLinks,
@@ -7,7 +7,9 @@ import {
   telegramUserSessions,
 } from '@/drizzle/schema/telegram';
 import { getPersonaReplyMaxChars, normalizePlan } from '@/lib/billing/plans';
-import { canAffordEstimatedMessage, recordUsageDebit } from '@/lib/billing/service';
+import { canAffordEstimatedMessage } from '@/lib/billing/service';
+import { deliverOutboundReply } from '@/lib/outbound/outboundReplies';
+import { isDmAutorespondEnabled } from '@/lib/autorespond/settings';
 import { decideProductLink } from '@/lib/instagram/productLinkDecision';
 import {
   buildSystemPrompt,
@@ -16,7 +18,8 @@ import {
   getDelayBoundsFromPersona,
 } from '@/lib/persona/personaAi';
 import { getUserPlan } from '@/lib/subscription';
-import { gramjsSendMessageAsUser } from './gramjsUserClient';
+import { gramjsFindOutgoingMessage, gramjsSendMessageAsUser, newTelegramRandomId } from './gramjsUserClient';
+import { classifyTelegramSendError } from './sendMessageResult';
 import { decryptSessionString } from './sessionCrypto';
 
 export type TelegramThreadState = {
@@ -89,7 +92,7 @@ export async function getTelegramOwnerForChat(chatId: string): Promise<{ userId:
   return rows[0] ?? null;
 }
 
-async function loadTelegramThreadState(userId: string, threadKey: string): Promise<TelegramThreadState> {
+export async function loadTelegramThreadState(userId: string, threadKey: string): Promise<TelegramThreadState> {
   const data = await db
     .select({
       incomingMessageCount: telegramThreads.incomingMessageCount,
@@ -108,143 +111,101 @@ async function loadTelegramThreadState(userId: string, threadKey: string): Promi
   };
 }
 
+/**
+ * Persists one message and updates its thread counters atomically (review #15): only a newly
+ * inserted (unique) message increments counters, via SQL increments in the same transaction.
+ * Promo state is written only by setTelegramThreadPromoState.
+ */
 export async function recordTelegramMessage(message: TelegramStoredMessageInput): Promise<{
   inserted: boolean;
   threadState: TelegramThreadState;
   reason: 'inserted' | 'duplicate' | 'error';
   errorMessage?: string;
 }> {
-  let existing: Array<{ platformMessageId: string }> = [];
-  try {
-    existing = await db
-      .select({ platformMessageId: telegramMessages.platformMessageId })
-      .from(telegramMessages)
-      .where(eq(telegramMessages.platformMessageId, message.platformMessageId))
-      .limit(1);
-  } catch (error) {
-    return {
-      inserted: false,
-      threadState: await loadTelegramThreadState(message.userId, message.threadKey),
-      reason: 'error',
-      errorMessage: error instanceof Error ? error.message : String(error),
-    };
-  }
-
-  if (existing.length > 0) {
-    return {
-      inserted: false,
-      threadState: await loadTelegramThreadState(message.userId, message.threadKey),
-      reason: 'duplicate',
-    };
-  }
-
-  let existingThread:
-    | {
-        incomingMessageCount: number;
-        outgoingMessageCount: number;
-        lastIncomingAt: Date | null;
-        lastOutgoingAt: Date | null;
-        lastPromoAt: Date | null;
-        lastPromoMessageId: string | null;
-      }
-    | undefined;
-
-  try {
-    const threadRows = await db
-      .select({
-        incomingMessageCount: telegramThreads.incomingMessageCount,
-        outgoingMessageCount: telegramThreads.outgoingMessageCount,
-        lastIncomingAt: telegramThreads.lastIncomingAt,
-        lastOutgoingAt: telegramThreads.lastOutgoingAt,
-        lastPromoAt: telegramThreads.lastPromoAt,
-        lastPromoMessageId: telegramThreads.lastPromoMessageId,
-      })
-      .from(telegramThreads)
-      .where(and(eq(telegramThreads.userId, message.userId), eq(telegramThreads.threadKey, message.threadKey)))
-      .limit(1);
-    existingThread = threadRows[0];
-  } catch {
-    /* ignore */
-  }
-
   const isIncoming = message.direction === 'incoming';
-  const incomingCount = Number(existingThread?.incomingMessageCount || 0) + (isIncoming ? 1 : 0);
-  const outgoingCount = Number(existingThread?.outgoingMessageCount || 0) + (isIncoming ? 0 : 1);
   const sentAtDate = new Date(message.sentAt);
 
   try {
-    await db
-      .insert(telegramThreads)
-      .values({
-        userId: message.userId,
-        threadKey: message.threadKey,
-        chatKind: message.messageKind,
-        participantTelegramUserId: message.participantTelegramUserId,
-        incomingMessageCount: incomingCount,
-        outgoingMessageCount: outgoingCount,
-        lastIncomingAt: isIncoming ? sentAtDate : existingThread?.lastIncomingAt || null,
-        lastOutgoingAt: isIncoming ? existingThread?.lastOutgoingAt || null : sentAtDate,
-        lastMessageAt: sentAtDate,
-        lastPromoAt: existingThread?.lastPromoAt || null,
-        lastPromoMessageId: existingThread?.lastPromoMessageId || null,
-        updatedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: [telegramThreads.userId, telegramThreads.threadKey],
-        set: {
+    const result = await db.transaction(async (tx) => {
+      const insertedRows = await tx
+        .insert(telegramMessages)
+        .values({
+          userId: message.userId,
+          threadKey: message.threadKey,
+          platformMessageId: message.platformMessageId,
+          messageKind: message.messageKind,
+          direction: message.direction,
+          senderTelegramUserId: message.senderTelegramUserId,
+          recipientTelegramUserId: message.recipientTelegramUserId,
+          chatId: message.chatId,
+          messageText: message.messageText,
+          sentAt: sentAtDate,
+          rawPayload: message.rawPayload as Record<string, unknown>,
+        })
+        .onConflictDoNothing({ target: telegramMessages.platformMessageId })
+        .returning({ id: telegramMessages.id });
+      if (insertedRows.length === 0) return null;
+
+      const [thread] = await tx
+        .insert(telegramThreads)
+        .values({
+          userId: message.userId,
+          threadKey: message.threadKey,
           chatKind: message.messageKind,
           participantTelegramUserId: message.participantTelegramUserId,
-          incomingMessageCount: incomingCount,
-          outgoingMessageCount: outgoingCount,
-          lastIncomingAt: isIncoming ? sentAtDate : existingThread?.lastIncomingAt || null,
-          lastOutgoingAt: isIncoming ? existingThread?.lastOutgoingAt || null : sentAtDate,
+          incomingMessageCount: isIncoming ? 1 : 0,
+          outgoingMessageCount: isIncoming ? 0 : 1,
+          lastIncomingAt: isIncoming ? sentAtDate : null,
+          lastOutgoingAt: isIncoming ? null : sentAtDate,
           lastMessageAt: sentAtDate,
-          lastPromoAt: existingThread?.lastPromoAt || null,
-          lastPromoMessageId: existingThread?.lastPromoMessageId || null,
           updatedAt: new Date(),
-        },
-      });
-  } catch (error) {
-    return {
-      inserted: false,
-      threadState: await loadTelegramThreadState(message.userId, message.threadKey),
-      reason: 'error',
-      errorMessage: error instanceof Error ? error.message : String(error),
-    };
-  }
+        })
+        .onConflictDoUpdate({
+          target: [telegramThreads.userId, telegramThreads.threadKey],
+          set: {
+            chatKind: message.messageKind,
+            participantTelegramUserId: sql`coalesce(excluded.participant_telegram_user_id, ${telegramThreads.participantTelegramUserId})`,
+            incomingMessageCount: sql`${telegramThreads.incomingMessageCount} + ${isIncoming ? 1 : 0}`,
+            outgoingMessageCount: sql`${telegramThreads.outgoingMessageCount} + ${isIncoming ? 0 : 1}`,
+            lastIncomingAt: sql`greatest(${telegramThreads.lastIncomingAt}, excluded.last_incoming_at)`,
+            lastOutgoingAt: sql`greatest(${telegramThreads.lastOutgoingAt}, excluded.last_outgoing_at)`,
+            lastMessageAt: sql`greatest(${telegramThreads.lastMessageAt}, excluded.last_message_at)`,
+            updatedAt: new Date(),
+          },
+        })
+        .returning({
+          incomingMessageCount: telegramThreads.incomingMessageCount,
+          outgoingMessageCount: telegramThreads.outgoingMessageCount,
+          lastPromoAt: telegramThreads.lastPromoAt,
+        });
 
-  try {
-    await db.insert(telegramMessages).values({
-      userId: message.userId,
-      threadKey: message.threadKey,
-      platformMessageId: message.platformMessageId,
-      messageKind: message.messageKind,
-      direction: message.direction,
-      senderTelegramUserId: message.senderTelegramUserId,
-      recipientTelegramUserId: message.recipientTelegramUserId,
-      chatId: message.chatId,
-      messageText: message.messageText,
-      sentAt: sentAtDate,
-      rawPayload: message.rawPayload as Record<string, unknown>,
+      return {
+        incomingMessageCount: Number(thread?.incomingMessageCount ?? 0),
+        outgoingMessageCount: Number(thread?.outgoingMessageCount ?? 0),
+        lastPromoAt: thread?.lastPromoAt ? thread.lastPromoAt.toISOString() : null,
+      };
     });
+
+    if (!result) {
+      return {
+        inserted: false,
+        threadState: await loadTelegramThreadState(message.userId, message.threadKey),
+        reason: 'duplicate',
+      };
+    }
+    return { inserted: true, threadState: result, reason: 'inserted' };
   } catch (error) {
     return {
       inserted: false,
-      threadState: await loadTelegramThreadState(message.userId, message.threadKey),
+      threadState: await loadTelegramThreadState(message.userId, message.threadKey).catch(() => ({
+        incomingMessageCount: 0,
+        outgoingMessageCount: 0,
+        lastPromoAt: null,
+      })),
       reason: 'error',
       errorMessage: error instanceof Error ? error.message : String(error),
     };
   }
-
-  return {
-    inserted: true,
-    threadState: {
-      incomingMessageCount: incomingCount,
-      outgoingMessageCount: outgoingCount,
-      lastPromoAt: existingThread?.lastPromoAt ? existingThread.lastPromoAt.toISOString() : null,
-    },
-    reason: 'inserted',
-  };
 }
 
 async function getRecentTelegramThreadMessages(
@@ -337,68 +298,117 @@ export async function processIncomingTelegram(input: TelegramOrchestrationInput)
   const subscriptionPlan = normalizePlan(await getUserPlan(inboundMessage.userId));
   const maxReplyChars = getPersonaReplyMaxChars(subscriptionPlan);
 
-  const affordability = await canAffordEstimatedMessage(inboundMessage.userId);
-  if (!affordability.allowed) {
-    return;
-  }
+  const userId = inboundMessage.userId;
+  type PromoState = { shouldSendPromo: boolean };
 
-  const aiReply = await generateAiReply(
-    buildSystemPrompt(persona, promoInstruction, 'telegram'),
-    history,
-    inboundMessage.messageText,
-    { maxReplyChars }
-  );
+  // Review #11: stage → debit → send with reconcile; see lib/outbound/outboundReplies.
+  await deliverOutboundReply({
+    platform: 'telegram',
+    sourceMessageId: inboundMessage.platformMessageId,
+    // Fixed random_id per reply: Telegram rejects a second send of the same reply.
+    newProviderRandomId: newTelegramRandomId,
+    canSend: async (row) => updateKind !== 'dm_private' || isDmAutorespondEnabled(row.userId),
 
-  const usageDebit = await recordUsageDebit({
-    userId: inboundMessage.userId,
-    igAccountId: 'telegram',
-    threadKey: inboundMessage.threadKey,
-    platformMessageId: `tg-ai-${inboundMessage.platformMessageId}`,
-    model: aiReply.model,
-    promptTokens: aiReply.promptTokens,
-    completionTokens: aiReply.completionTokens,
-    totalTokens: aiReply.totalTokens,
-    apiCostMicros: aiReply.apiCostMicros,
-    metadata: {
-      source: 'processIncomingTelegram',
-      updateKind,
+    stage: async () => {
+      if (updateKind === 'dm_private' && !(await isDmAutorespondEnabled(userId))) return null;
+
+      // Check the session BEFORE generating/debiting: no session means nothing can be sent.
+      if (!(await getTelegramSessionStringForUser(userId))) return null;
+
+      const affordability = await canAffordEstimatedMessage(userId);
+      if (!affordability.allowed) return null;
+
+      const aiReply = await generateAiReply(
+        buildSystemPrompt(persona, promoInstruction, 'telegram'),
+        history,
+        inboundMessage.messageText as string,
+        { maxReplyChars }
+      );
+
+      return {
+        userId,
+        accountId: 'telegram',
+        threadKey: inboundMessage.threadKey,
+        recipientId: inboundMessage.chatId,
+        replyToProviderId: inboundMessage.telegramMessageId != null ? String(inboundMessage.telegramMessageId) : null,
+        replyText: aiReply.replyText,
+        debitKey: `tg-ai-${inboundMessage.platformMessageId}`,
+        usage: {
+          model: aiReply.model,
+          promptTokens: aiReply.promptTokens,
+          completionTokens: aiReply.completionTokens,
+          totalTokens: aiReply.totalTokens,
+          apiCostMicros: aiReply.apiCostMicros,
+        },
+        promo: { shouldSendPromo: Boolean(useProductLinkRules && productDecision?.shouldSendPromo) },
+        debitMetadata: { source: 'processIncomingTelegram', updateKind },
+      };
+    },
+
+    send: async (row) => {
+      const sessionString = await getTelegramSessionStringForUser(row.userId);
+      if (!sessionString) {
+        return { kind: 'rejected', error: 'telegram session no longer connected', retryable: false };
+      }
+      try {
+        const sent = await gramjsSendMessageAsUser({
+          sessionString,
+          peerId: row.recipientId,
+          text: row.replyText,
+          replyToMsgId: row.replyToProviderId ? Number(row.replyToProviderId) : undefined,
+          randomId: row.providerRandomId,
+        });
+        return { kind: 'sent', providerMessageId: String(sent.messageId) };
+      } catch (error) {
+        // RANDOM_ID_DUPLICATE → unknown (reconcile finds it); other RPC errors → rejected.
+        return classifyTelegramSendError(error);
+      }
+    },
+
+    reconcile: async (row) => {
+      const sessionString = await getTelegramSessionStringForUser(row.userId);
+      if (!sessionString) return { kind: 'unknown' };
+      try {
+        const found = await gramjsFindOutgoingMessage({
+          sessionString,
+          peerId: row.recipientId,
+          text: row.replyText,
+          sinceEpochSec: Math.floor(row.createdAt.getTime() / 1000) - 60,
+          replyToMsgId: row.replyToProviderId ? Number(row.replyToProviderId) : undefined,
+        });
+        if (found.kind === 'found') return { kind: 'sent', providerMessageId: String(found.messageId) };
+        if (found.kind === 'not_found') return { kind: 'not_sent' };
+        // truncated: history since the attempt was not fully checked → manual review, never re-send.
+        return { kind: 'unknown' };
+      } catch {
+        return { kind: 'unknown' };
+      }
+    },
+
+    onSent: async (row) => {
+      const outPlatformId = `out:${row.recipientId}:${row.providerMessageId}`;
+      const recorded = await recordTelegramMessage({
+        userId: row.userId,
+        threadKey: row.threadKey,
+        platformMessageId: outPlatformId,
+        messageKind: inboundMessage.messageKind,
+        direction: 'outgoing',
+        senderTelegramUserId: null,
+        recipientTelegramUserId: inboundMessage.participantTelegramUserId,
+        chatId: row.recipientId,
+        messageText: row.replyText,
+        sentAt: (row.sentAt ?? new Date()).toISOString(),
+        rawPayload: {
+          gramjs: { messageId: Number(row.providerMessageId) },
+          sourceMessageId: row.sourceMessageId,
+          outboundReplyId: row.id,
+        },
+        participantTelegramUserId: inboundMessage.participantTelegramUserId,
+      });
+      if (recorded.reason === 'error') throw new Error(`recording sent reply failed: ${recorded.errorMessage}`);
+      if (recorded.inserted && (row.promo as PromoState | null)?.shouldSendPromo) {
+        await setTelegramThreadPromoState(row.userId, row.threadKey, outPlatformId);
+      }
     },
   });
-  if (!usageDebit.ok) {
-    return;
-  }
-
-  const sessionString = await getTelegramSessionStringForUser(inboundMessage.userId);
-  if (!sessionString) {
-    return;
-  }
-
-  const sent = await gramjsSendMessageAsUser({
-    sessionString,
-    peerId: inboundMessage.chatId,
-    text: aiReply.replyText,
-    replyToMsgId: inboundMessage.telegramMessageId,
-  });
-
-  const sentAt = new Date().toISOString();
-  const outPlatformId = `out:${inboundMessage.chatId}:${sent.messageId}`;
-
-  await recordTelegramMessage({
-    userId: inboundMessage.userId,
-    threadKey: inboundMessage.threadKey,
-    platformMessageId: outPlatformId,
-    messageKind: inboundMessage.messageKind,
-    direction: 'outgoing',
-    senderTelegramUserId: null,
-    recipientTelegramUserId: inboundMessage.participantTelegramUserId,
-    chatId: inboundMessage.chatId,
-    messageText: aiReply.replyText,
-    sentAt,
-    rawPayload: { gramjs: { messageId: sent.messageId }, sourceMessageId: inboundMessage.platformMessageId },
-    participantTelegramUserId: inboundMessage.participantTelegramUserId,
-  });
-
-  if (useProductLinkRules && productDecision?.shouldSendPromo) {
-    await setTelegramThreadPromoState(inboundMessage.userId, inboundMessage.threadKey, outPlatformId);
-  }
 }

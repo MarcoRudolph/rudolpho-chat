@@ -1,14 +1,17 @@
+/** Registers through Supabase Auth (review #16); the legacy /api/register created no session. */
 export async function register(email: string, password: string) {
-  const res = await fetch('/api/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
-  const result = await res.json();
-  if (!res.ok) {
-    return { error: { message: result.message || 'Failed to register' } };
+  try {
+    const { createClient } = await import('@/lib/auth/supabaseClient.client');
+    const supabase = createClient();
+    return supabase.auth.signUp({
+      email,
+      password,
+      options: { emailRedirectTo: `${window.location.origin}/api/auth/callback` },
+    });
+  } catch (error) {
+    console.error('Error creating Supabase client:', error);
+    return { error: { message: 'Authentication service unavailable' } };
   }
-  return { data: result };
 }
 
 export async function signUp(email: string, password: string) {

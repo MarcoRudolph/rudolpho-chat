@@ -41,6 +41,9 @@
     "instagramDisconnected": "Instagram getrennt",
     "autorespondingToDMs": "Automatische Antworten auf DMs",
     "autorespondingToComments": "Automatische Antworten auf Kommentare",
+    "autorespondSaved": "Gespeichert",
+    "autorespondSaveFailed": "Einstellung konnte nicht gespeichert werden. Bitte erneut versuchen.",
+    "commentsAutorespondUnavailable": "Antworten auf Kommentare sind noch nicht verfügbar",
     "delayOfResponse": "Antwortverzögerung",
     "liveChatbot": "Live-Chatbot",
     "connectInstagram": "Instagram verbinden",
@@ -181,6 +184,27 @@
     },
     "footer": {
       "usageCounter": "{remaining} von {total} Versuchen heute übrig"
+    },
+    "telegramResendCode": "Code erneut senden",
+    "createPersonaCta": "Erste Persona erstellen",
+    "noLivePersonaHint": "Noch ist keine Persona live. Wähle eine Persona aus und schalte sie aktiv, damit sie Nachrichten beantwortet.",
+    "personaNotLiveYet": "„{name}“ ist gespeichert, aber noch nicht live. Aktiviere sie, damit sie Nachrichten beantwortet.",
+    "activateNow": "Jetzt aktivieren",
+    "a11y": {
+      "addTo": "Eintrag zu {section} hinzufügen",
+      "removeItem": "„{item}“ entfernen",
+      "editItem": "„{item}“ bearbeiten",
+      "accountMenu": "Kontomenü",
+      "personaNameLabel": "Name der Persona",
+      "personaDescriptionLabel": "Beschreibung der Persona",
+      "selectPersona": "Persona auswählen",
+      "activeLabel": "Aktiv",
+      "activatePersona": "Persona „{name}“ aktiv",
+      "personaIsLive": "Persona „{name}“ ist live",
+      "personaIsNotLive": "Persona „{name}“ ist nicht live",
+      "productLinkUrl": "URL von Produktlink {index}",
+      "productLinkActionType": "Aktion von Produktlink {index}",
+      "productLinkSendingBehavior": "Sendeverhalten von Produktlink {index}"
     }
   },
   "landing": {
@@ -410,5 +434,77 @@
       "content": "Diese Nutzungsbedingungen unterliegen deutschem Recht. Gerichtsstand ist, soweit gesetzlich zulässig, der Sitz unseres Unternehmens."
     },
     "note": "Hinweis: Diese Nutzungsbedingungen können bei Bedarf aktualisiert werden. Wesentliche Änderungen werden Ihnen per E-Mail mitgeteilt."
+  },
+  "settings": {
+    "title": "Einstellungen",
+    "backToDashboard": "Zurück zum Dashboard",
+    "language": {
+      "title": "Sprache",
+      "description": "Wählen Sie Ihre bevorzugte Sprache für die Oberfläche."
+    },
+    "account": {
+      "title": "Konto-Einstellungen",
+      "change": "Ändern",
+      "changeEmail": "E-Mail-Adresse ändern",
+      "changeEmailDescription": "Ihre E-Mail-Adresse für Login und Benachrichtigungen",
+      "newEmailLabel": "Neue E-Mail-Adresse",
+      "emailInvalid": "Bitte geben Sie eine gültige E-Mail-Adresse ein.",
+      "emailConfirmationSent": "Bitte prüfen Sie Ihr Postfach: Wir haben einen Bestätigungslink gesendet. Die Änderung wird nach der Bestätigung wirksam.",
+      "emailChangeFailed": "Die E-Mail-Adresse konnte nicht geändert werden. Bitte versuchen Sie es erneut.",
+      "changePassword": "Passwort ändern",
+      "changePasswordDescription": "Sicherheit Ihres Kontos verbessern",
+      "newPasswordLabel": "Neues Passwort",
+      "confirmPasswordLabel": "Neues Passwort bestätigen",
+      "passwordTooShort": "Das Passwort muss mindestens {min} Zeichen lang sein.",
+      "passwordMismatch": "Die Passwörter stimmen nicht überein.",
+      "passwordChanged": "Ihr Passwort wurde geändert.",
+      "passwordChangeFailed": "Das Passwort konnte nicht geändert werden. Bitte versuchen Sie es erneut."
+    },
+    "privacy": {
+      "title": "Datenschutz & Daten",
+      "downloadData": "Daten herunterladen",
+      "downloadDataDescription": "Ein Export in der App ist noch nicht verfügbar. Fordern Sie eine Kopie Ihrer gespeicherten Daten per E-Mail an {email} an.",
+      "downloadDataMailSubject": "Anfrage auf Kopie meiner Daten",
+      "requestByEmail": "Per E-Mail anfordern",
+      "deleteUserData": "Benutzerdaten löschen",
+      "deleteUserDataDescription": "Löschen Sie alle Ihre Daten, behalten Sie aber Ihr Konto für Login",
+      "deleteUserDataButton": "Daten löschen",
+      "deleteAccount": "Konto löschen",
+      "deleteAccountDescription": "Löschen Sie Ihr Konto und alle zugehörigen Daten unwiderruflich"
+    },
+    "notifications": {
+      "title": "Benachrichtigungen",
+      "email": "E-Mail-Benachrichtigungen",
+      "emailDescription": "Wir senden nur notwendige E-Mails zu Ihrem Konto und zur Abrechnung. Einstellbare Benachrichtigungen sind noch nicht verfügbar."
+    },
+    "integration": {
+      "title": "Chat-Box-Integration",
+      "loginProvider": "Login-Provider",
+      "loginProviderDescription": "Der Connect-Button nutzt Instagram Login.",
+      "currentMode": "Aktueller Modus:"
+    },
+    "session": {
+      "title": "Sitzung",
+      "logout": "Abmelden",
+      "logoutDescription": "Beenden Sie Ihre aktuelle Sitzung",
+      "loggingOut": "Wird abgemeldet..."
+    },
+    "deleteData": {
+      "confirm": "Sind Sie sicher, dass Sie alle Ihre Daten löschen möchten? Diese Aktion kann nicht rückgängig gemacht werden.",
+      "whatIsDeleted": "Was wird gelöscht:",
+      "items": {
+        "personas": "Alle erstellten AI-Chatbots und Personas",
+        "chats": "Chat-Verläufe und Konversationen",
+        "subscription": "Abonnement-Daten und Zahlungsinformationen",
+        "settings": "Alle Einstellungen und Konfigurationen",
+        "productLinks": "Produkt-Links und andere persönliche Daten"
+      },
+      "noteLabel": "Hinweis:",
+      "note": "Ihr Konto bleibt bestehen und Sie können sich weiterhin anmelden. Nur Ihre persönlichen Daten werden gelöscht.",
+      "deleting": "Wird gelöscht...",
+      "userNotFound": "Benutzer nicht gefunden. Bitte melden Sie sich erneut an.",
+      "success": "Ihre Daten wurden erfolgreich gelöscht. Sie können sich weiterhin mit Ihrem Account anmelden.",
+      "failed": "Fehler beim Löschen der Daten. Bitte versuchen Sie es erneut."
+    }
   }
 }

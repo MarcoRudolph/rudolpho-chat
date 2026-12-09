@@ -1,4 +1,5 @@
-import { pgTable, text, timestamp, boolean } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { pgTable, text, timestamp, boolean, uniqueIndex } from 'drizzle-orm/pg-core';
 import { v4 as uuidv4 } from 'uuid';
 
 export const users = pgTable('users', {
@@ -18,4 +19,10 @@ export const users = pgTable('users', {
   
   createdAt: timestamp('createdAt').defaultNow().notNull(),
   updatedAt: timestamp('updatedAt').defaultNow().notNull(),
-}); 
+}, (table) => ({
+  // Migration 0021: one Stripe customer per user (webhook resolves users by customer id).
+  stripeCustomerUidx: uniqueIndex('users_stripe_customer_id_uidx')
+    .on(table.stripeCustomerId)
+    .where(sql`${table.stripeCustomerId} IS NOT NULL`),
+}));
+

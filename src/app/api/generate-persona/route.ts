@@ -1,13 +1,103 @@
 import { NextResponse } from 'next/server';
+import { calculateMessageCostMicros } from '@/lib/billing/openaiCost';
+import {
+  PERSONA_PROMPT_MAX_CHARS,
+  personaUsageKey,
+  reservePersonaGeneration,
+} from '@/lib/billing/personaGenerationQuota';
+import { recordUsageDebit } from '@/lib/billing/service';
+import { requireAuthenticatedUser } from '@/lib/security/requestAuth';
 
 export const runtime = 'nodejs';
 
+const MODEL = 'gpt-3.5-turbo';
+
+type OpenAiUsage = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+
+/**
+ * POST /api/generate-persona
+ * Review #7: requires an authenticated user, bounds the prompt, enforces a durable
+ * per-user daily quota + credit check BEFORE calling OpenAI, and debits actual cost after.
+ */
 export async function POST(request: Request) {
-  const { prompt: userPrompt = 'random' } = await request.json();
+  const auth = await requireAuthenticatedUser(request);
+  if (auth.response) return auth.response;
+  const userId = auth.userId;
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
+
+  const rawPrompt = (body as { prompt?: unknown } | null)?.prompt ?? 'random';
+  if (typeof rawPrompt !== 'string') {
+    return NextResponse.json({ error: 'prompt must be a string' }, { status: 400 });
+  }
+  const userPrompt = rawPrompt.trim() || 'random';
+  if (userPrompt.length > PERSONA_PROMPT_MAX_CHARS) {
+    return NextResponse.json(
+      { error: `Prompt too long (max ${PERSONA_PROMPT_MAX_CHARS} characters)` },
+      { status: 400 }
+    );
+  }
+
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) {
     return NextResponse.json({ error: 'Missing OpenAI API key' }, { status: 500 });
   }
+
+  let reservation;
+  try {
+    reservation = await reservePersonaGeneration(userId);
+  } catch (error) {
+    console.error('Persona quota check failed:', error);
+    return NextResponse.json({ error: 'Failed to generate persona' }, { status: 500 });
+  }
+  if (!reservation.ok) {
+    if (reservation.reason === 'rate_limited') {
+      return NextResponse.json(
+        {
+          error: 'Persona generation limit reached',
+          message: `Your plan allows ${reservation.limit} persona generations per 24 hours.`,
+        },
+        { status: 429 }
+      );
+    }
+    return NextResponse.json(
+      {
+        error: 'Insufficient credits',
+        remainingCredits: reservation.remainingCredits,
+        requiredCredits: reservation.requiredCredits,
+      },
+      { status: 402 }
+    );
+  }
+
+  const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  const addUsage = (u: OpenAiUsage | undefined) => {
+    usage.promptTokens += u?.prompt_tokens ?? 0;
+    usage.completionTokens += u?.completion_tokens ?? 0;
+    usage.totalTokens += u?.total_tokens ?? 0;
+  };
+  const debitUsage = async () => {
+    if (usage.totalTokens === 0) return;
+    try {
+      await recordUsageDebit({
+        userId,
+        platformMessageId: personaUsageKey(reservation.reservationId),
+        model: MODEL,
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        totalTokens: usage.totalTokens,
+        apiCostMicros: calculateMessageCostMicros(usage),
+        metadata: { source: 'generate-persona' },
+      });
+    } catch (error) {
+      console.error('Persona usage debit failed:', error);
+    }
+  };
 
   // Content safety check for non-random prompts
   if (userPrompt !== 'random') {
@@ -19,7 +109,7 @@ export async function POST(request: Request) {
           'Authorization': `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-          model: 'gpt-3.5-turbo',
+          model: MODEL,
           messages: [
             {
               role: 'system',
@@ -27,7 +117,7 @@ export async function POST(request: Request) {
             },
             {
               role: 'user',
-              content: `Check this prompt for harmful content: "${userPrompt}"`
+              content: `Check this prompt for harmful content: ${JSON.stringify(userPrompt)}`
             }
           ],
           max_tokens: 10,
@@ -36,9 +126,11 @@ export async function POST(request: Request) {
       });
 
       const safetyData = await safetyCheckRes.json();
+      addUsage(safetyData.usage);
       const safetyResult = safetyData.choices?.[0]?.message?.content?.trim().toLowerCase();
 
       if (safetyResult && safetyResult !== 'safe') {
+        await debitUsage();
         return NextResponse.json({ 
           error: 'Content safety check failed', 
           safetyIssue: safetyResult,
@@ -118,7 +210,7 @@ ${structureJson}`;
         'Authorization': `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: 'gpt-3.5-turbo',
+        model: MODEL,
         messages: [
           { role: 'system', content: 'You are a helpful assistant.' },
           { role: 'user', content: basePrompt },
@@ -128,6 +220,7 @@ ${structureJson}`;
       }),
     });
     const openaiData = await openaiRes.json();
+    addUsage(openaiData.usage);
     const content = openaiData.choices?.[0]?.message?.content;
     if (!content) throw new Error('No content from OpenAI');
     // Try to parse the JSON from the response
@@ -143,9 +236,10 @@ ${structureJson}`;
         throw new Error('Could not parse persona JSON');
       }
     }
-    // Return the persona directly instead of saving to file system
+    await debitUsage();
     return NextResponse.json({ persona });
   } catch {
+    await debitUsage();
     return NextResponse.json({ error: 'Failed to generate persona' }, { status: 500 });
   }
 } 

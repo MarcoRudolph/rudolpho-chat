@@ -1,8 +1,9 @@
 import { desc, eq } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/drizzle';
-import { instagramConnections, instagramDmPending } from '@/drizzle/schema/instagram';
+import { instagramConnections } from '@/drizzle/schema/instagram';
 import { recordInstagramMessage, type StoredMessageInput } from '@/lib/instagram/dmPipeline';
+import { enqueueInstagramDm } from '@/lib/instagram/dmQueue';
 import { requireInternalApiKey } from '@/lib/security/internalApiAuth';
 
 export const runtime = 'nodejs';
@@ -85,13 +86,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await db.insert(instagramDmPending).values({
-      igAccountId: event.igAccountId,
-      threadKey: event.threadKey,
-      inboundPayload: event as unknown as Record<string, unknown>,
-      threadState: result.threadState as unknown as Record<string, unknown>,
-      status: 'pending',
-    });
+    await enqueueInstagramDm(event, result.threadState);
 
     return NextResponse.json({
       ok: true,

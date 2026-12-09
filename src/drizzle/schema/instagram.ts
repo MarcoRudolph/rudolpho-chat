@@ -143,9 +143,16 @@ export const instagramDmPending = pgTable(
     errorMessage: text('error_message'),
     processedAt: timestamp('processed_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    platformMessageId: text('platform_message_id'), // inbound message key; unique → idempotent enqueue
+    lockedUntil: timestamp('locked_until', { withTimezone: true }), // processing lease expiry
+    attempts: integer('attempts').notNull().default(0),
+    processAfterAt: timestamp('process_after_at', { withTimezone: true }).notNull().defaultNow(), // due time, fixed at enqueue
   },
   (table) => ({
     statusIdx: index('instagram_dm_pending_status_idx').on(table.status),
     createdAtIdx: index('instagram_dm_pending_created_idx').on(table.createdAt),
+    platformMessageUidx: uniqueIndex('instagram_dm_pending_platform_message_uidx').on(table.platformMessageId),
+    claimIdx: index('instagram_dm_pending_claim_idx').on(table.status, table.createdAt),
+    dueIdx: index('instagram_dm_pending_due_idx').on(table.status, table.processAfterAt),
   })
 );

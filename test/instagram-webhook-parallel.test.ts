@@ -4,6 +4,10 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
+import {
+  computeInstagramWebhookSignature,
+  resolveInstagramAppSecret,
+} from '../src/lib/instagram/webhookSignature';
 
 type EnvMap = Record<string, string>;
 
@@ -104,29 +108,37 @@ async function postWebhook(
 ): Promise<{ status: number; bodyText: string; parsed: WebhookResponse | null; elapsedMs: number }> {
   const mid = `m_${marker}`;
   const started = Date.now();
+  const rawBody = JSON.stringify({
+    object: 'instagram',
+    entry: [
+      {
+        id: igAccountId,
+        time: Math.floor(Date.now() / 1000),
+        messaging: [
+          {
+            sender: { id: senderId },
+            recipient: { id: igAccountId },
+            timestamp: Date.now(),
+            message: {
+              mid,
+              text: `parallel webhook probe ${marker}`,
+            },
+          },
+        ],
+      },
+    ],
+  });
+  const appSecret = resolveInstagramAppSecret();
+  if (!appSecret) {
+    throw new Error('INSTAGRAM_APP_SECRET (or META_APP_SECRET / FACEBOOK_APP_SECRET) is required to sign webhook probes');
+  }
   const response = await fetch(`${baseUrl}/api/instagram/webhook`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      object: 'instagram',
-      entry: [
-        {
-          id: igAccountId,
-          time: Math.floor(Date.now() / 1000),
-          messaging: [
-            {
-              sender: { id: senderId },
-              recipient: { id: igAccountId },
-              timestamp: Date.now(),
-              message: {
-                mid,
-                text: `parallel webhook probe ${marker}`,
-              },
-            },
-          ],
-        },
-      ],
-    }),
+    headers: {
+      'Content-Type': 'application/json',
+      'x-hub-signature-256': await computeInstagramWebhookSignature(rawBody, appSecret),
+    },
+    body: rawBody,
   });
 
   const bodyText = await response.text();

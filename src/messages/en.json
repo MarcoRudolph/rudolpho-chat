@@ -41,6 +41,9 @@
     "instagramDisconnected": "Instagram Disconnected",
     "autorespondingToDMs": "Auto-responding to DMs",
     "autorespondingToComments": "Auto-responding to comments",
+    "autorespondSaved": "Saved",
+    "autorespondSaveFailed": "Could not save the setting. Please try again.",
+    "commentsAutorespondUnavailable": "Comment replies are not available yet",
     "delayOfResponse": "Delay of response",
     "liveChatbot": "Live Chatbot",
     "connectInstagram": "Connect Instagram",
@@ -181,6 +184,27 @@
     },
     "footer": {
       "usageCounter": "{remaining} of {total} attempts remaining today"
+    },
+    "telegramResendCode": "Resend code",
+    "createPersonaCta": "Create your first persona",
+    "noLivePersonaHint": "No persona is live yet. Select a persona and switch it to active so it starts answering messages.",
+    "personaNotLiveYet": "\"{name}\" is saved but not live yet. Activate it to start answering messages.",
+    "activateNow": "Activate now",
+    "a11y": {
+      "addTo": "Add entry to {section}",
+      "removeItem": "Remove \"{item}\"",
+      "editItem": "Edit \"{item}\"",
+      "accountMenu": "Account menu",
+      "personaNameLabel": "Persona name",
+      "personaDescriptionLabel": "Persona description",
+      "selectPersona": "Select persona",
+      "activeLabel": "Active",
+      "activatePersona": "Persona \"{name}\" active",
+      "personaIsLive": "Persona \"{name}\" is live",
+      "personaIsNotLive": "Persona \"{name}\" is not live",
+      "productLinkUrl": "Product link {index} URL",
+      "productLinkActionType": "Product link {index} action",
+      "productLinkSendingBehavior": "Product link {index} sending behavior"
     }
   },
   "landing": {
@@ -410,5 +434,77 @@
       "content": "These Terms of Use are subject to German law. Jurisdiction is, to the extent legally permissible, the seat of our company."
     },
     "note": "Note: These Terms of Use may be updated as needed. Significant changes will be notified to you by email."
+  },
+  "settings": {
+    "title": "Settings",
+    "backToDashboard": "Back to dashboard",
+    "language": {
+      "title": "Language",
+      "description": "Choose your preferred interface language."
+    },
+    "account": {
+      "title": "Account settings",
+      "change": "Change",
+      "changeEmail": "Change email address",
+      "changeEmailDescription": "Your email address for login and notifications",
+      "newEmailLabel": "New email address",
+      "emailInvalid": "Please enter a valid email address.",
+      "emailConfirmationSent": "Check your inbox: we sent a confirmation link. The change takes effect after you confirm it.",
+      "emailChangeFailed": "The email address could not be changed. Please try again.",
+      "changePassword": "Change password",
+      "changePasswordDescription": "Improve the security of your account",
+      "newPasswordLabel": "New password",
+      "confirmPasswordLabel": "Confirm new password",
+      "passwordTooShort": "The password must be at least {min} characters long.",
+      "passwordMismatch": "The passwords do not match.",
+      "passwordChanged": "Your password has been changed.",
+      "passwordChangeFailed": "The password could not be changed. Please try again."
+    },
+    "privacy": {
+      "title": "Privacy & data",
+      "downloadData": "Download your data",
+      "downloadDataDescription": "An in-app export is not available yet. Request a copy of your stored data by email to {email}.",
+      "downloadDataMailSubject": "Request for a copy of my data",
+      "requestByEmail": "Request by email",
+      "deleteUserData": "Delete user data",
+      "deleteUserDataDescription": "Delete all your data but keep your account for login",
+      "deleteUserDataButton": "Delete data",
+      "deleteAccount": "Delete account",
+      "deleteAccountDescription": "Permanently delete your account and all associated data"
+    },
+    "notifications": {
+      "title": "Notifications",
+      "email": "Email notifications",
+      "emailDescription": "We only send essential emails about your account and billing. Configurable notifications are not available yet."
+    },
+    "integration": {
+      "title": "Chat box integration",
+      "loginProvider": "Login provider",
+      "loginProviderDescription": "The connect button uses Instagram Login.",
+      "currentMode": "Current mode:"
+    },
+    "session": {
+      "title": "Session",
+      "logout": "Log out",
+      "logoutDescription": "End your current session",
+      "loggingOut": "Logging out..."
+    },
+    "deleteData": {
+      "confirm": "Are you sure you want to delete all your data? This action cannot be undone.",
+      "whatIsDeleted": "What will be deleted:",
+      "items": {
+        "personas": "All created AI chatbots and personas",
+        "chats": "Chat histories and conversations",
+        "subscription": "Subscription data and payment information",
+        "settings": "All settings and configurations",
+        "productLinks": "Product links and other personal data"
+      },
+      "noteLabel": "Note:",
+      "note": "Your account remains and you can still log in. Only your personal data is deleted.",
+      "deleting": "Deleting...",
+      "userNotFound": "User not found. Please log in again.",
+      "success": "Your data has been deleted. You can still log in with your account.",
+      "failed": "Your data could not be deleted. Please try again."
+    }
   }
 }

@@ -46,10 +46,10 @@ This file is for future agents and maintainers. It is the fastest context handof
 - Inbound:
   - `POST /api/instagram/webhook` verifies optional HMAC signature and parses both `messaging` and `changes` entries.
   - Messages/comments are normalized and written via `recordInstagramMessage`.
-  - New incoming DMs are enqueued into `instagram_dm_pending`.
+  - New incoming DMs are enqueued into `instagram_dm_pending` with a due time (`process_after_at`) drawn once from the persona delay window.
 - Processing:
-  - `POST /api/instagram/process-pending` (cron-secret protected) processes batch of pending rows.
-  - Applies persona delay window and calls orchestration (`processIncomingDm`).
+  - `POST /api/instagram/process-pending` (cron-secret protected, GitHub cron every 2 min) claims due jobs with a lease (`lib/queue/pendingJobs`) and calls `processIncomingDm`.
+  - Replies go through `outbound_replies` (`lib/outbound/outboundReplies`): stage text → debit once → send → `sent`; definitive provider rejection → `failed` + credit refund; ambiguous send → reconcile, else `uncertain` (never re-sent, no refund).
 - Outbound:
   - Sends replies via Instagram Graph endpoint `/v23.0/{igAccountId}/messages`.
   - Records delivery success/failure in `instagram_delivery_audit`.
@@ -65,11 +65,12 @@ This file is for future agents and maintainers. It is the fastest context handof
   - `TELEGRAM_SESSION_SECRET` encrypts stored session string.
 - Worker:
   - Entrypoint: `src/scripts/telegram-user-worker.ts`.
-  - Loads all connected sessions, connects Telegram clients, listens private incoming messages, persists to `telegram_messages`, enqueues `telegram_dm_pending`.
-  - Triggers `POST /api/telegram/process-pending` with cron secret.
+  - Reconciles `connected` sessions every `TELEGRAM_SESSION_RECONCILE_MS` (default 60s): new logins get a listener, disconnected/replaced sessions are stopped; it does not exit when there are none.
+  - Listens private incoming messages, persists to `telegram_messages`, enqueues `telegram_dm_pending` with a persisted due time, then triggers `POST /api/telegram/process-pending` (latency only).
+  - Health: `/healthz` (liveness), `/readyz` (503 unless every connected, authorized session has a live listener).
 - Pending processor:
-  - `POST /api/telegram/process-pending` applies delay and runs `processIncomingTelegram`.
-  - Sends reply with `gramjsSendMessageAsUser`, records outgoing message in DB.
+  - `POST /api/telegram/process-pending` runs on the same GitHub cron as Instagram, processes due jobs only, and runs `processIncomingTelegram`.
+  - Sends via `outbound_replies` (same states as Instagram); ambiguous sends are reconciled against the chat history with `gramjsFindOutgoingMessage`.
 - Health behavior:
   - Worker serves `ok` on `/` when `PORT` is set.
   - If no connected sessions it exits by design.

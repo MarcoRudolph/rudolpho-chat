@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { encodeOAuthState } from '@/lib/oauth/state';
+import {
+  OAUTH_NONCE_COOKIE,
+  OAUTH_STATE_TTL_SECONDS,
+  generateOAuthNonce,
+  resolveOAuthStateSecret,
+  signOAuthState,
+} from '@/lib/oauth/state';
 import { requireAuthenticatedUser, validateRequestedUserId } from '@/lib/security/requestAuth';
 
 export const runtime = 'nodejs';
@@ -19,7 +25,8 @@ export async function GET(request: NextRequest) {
   const mismatch = validateRequestedUserId(requestedUserId, auth.userId);
   if (mismatch) return mismatch;
 
-  if (!clientId) {
+  const stateSecret = resolveOAuthStateSecret();
+  if (!clientId || !stateSecret) {
     return NextResponse.json({ error: 'Instagram Login OAuth is not configured' }, { status: 500 });
   }
 
@@ -38,16 +45,24 @@ export async function GET(request: NextRequest) {
   url.searchParams.append('response_type', 'code');
   url.searchParams.append('scope', scopes.join(','));
   url.searchParams.append('force_reauth', 'true');
-  const state = encodeOAuthState({
-    flow: 'instagram_login',
-    userId: auth.userId,
-  });
+  // Signed, expiring state bound to this browser via an HttpOnly nonce cookie.
+  const nonce = generateOAuthNonce();
+  const state = await signOAuthState({ flow: 'instagram_login', userId: auth.userId, nonce }, stateSecret);
   url.searchParams.append('state', state);
 
   const responseMode = request.nextUrl.searchParams.get('mode');
-  if (responseMode === 'json') {
-    return NextResponse.json({ redirectUrl: url.toString() });
-  }
+  const response =
+    responseMode === 'json'
+      ? NextResponse.json({ redirectUrl: url.toString() })
+      : NextResponse.redirect(url.toString());
 
-  return NextResponse.redirect(url.toString());
+  response.cookies.set(OAUTH_NONCE_COOKIE, nonce, {
+    httpOnly: true,
+    secure: new URL(request.url).protocol === 'https:',
+    sameSite: 'lax',
+    path: '/api/instagram/callback',
+    maxAge: OAUTH_STATE_TTL_SECONDS,
+  });
+
+  return response;
 }

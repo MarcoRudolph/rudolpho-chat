@@ -15,37 +15,18 @@ export default function AuthForm() {
     setError(null);
     
     try {
-      console.info('[AuthForm] Google login click');
-      const response = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ provider: 'google' }),
+      // Start PKCE in the browser so its code verifier survives in the user's cookies.
+      const { createClient } = await import('@/lib/auth/supabaseClient.client');
+      const supabase = createClient();
+      const { data, error: signInError } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: `${window.location.origin}/api/auth/callback` },
       });
-
-      const data = await response.json();
-      console.info('[AuthForm] /api/auth/login response', {
-        status: response.status,
-        ok: response.ok,
-        hasUrl: Boolean(data?.url),
-        error: data?.error || null,
-        hasAnySupabaseLikeVar: data?.hasAnySupabaseLikeVar ?? null,
-      });
-      if (!response.ok || data.error) {
-        setError(data.error || 'Google login failed');
+      if (signInError || !data.url) {
+        setError(signInError?.message || 'Google login failed');
         return;
       }
-
-      if (data.url) {
-        console.info('[AuthForm] Redirecting to OAuth provider URL', {
-          urlLength: data.url?.length ?? 0,
-          urlHost: data.url ? new URL(data.url).host : null,
-        });
-        window.location.href = data.url;
-      } else {
-        console.warn('[AuthForm] No OAuth URL in response', { data });
-      }
+      window.location.assign(data.url);
     } catch (error) {
       console.error('[AuthForm] Google login error', {
         message: error instanceof Error ? error.message : String(error),
@@ -94,7 +75,31 @@ export default function AuthForm() {
     }
   };
 
-  // Handle rate limit errors specifically
+  /**
+   * Email/password auth goes through Supabase Auth (review #16), so it creates the same
+   * session cookie the dashboard and protected API routes check — exactly like OAuth.
+   */
+  const ensurePublicUser = async () => {
+    try {
+      const { authedFetch } = await import('@/lib/auth/authedFetch');
+      const res = await authedFetch('/api/auth/ensure-user', { method: 'POST' });
+      if (!res.ok) console.warn('[AuthForm] ensure-user failed', res.status);
+    } catch (err) {
+      console.warn('[AuthForm] ensure-user error', err);
+    }
+  };
+
+  const authErrorMessage = (err: { message?: string; status?: number; code?: string }): string => {
+    if (err.status === 429) return 'Too many attempts. Please wait a moment and try again.';
+    if (err.code === 'email_not_confirmed' || /email not confirmed/i.test(err.message || '')) {
+      return 'Please confirm your email address first — check your inbox for the link.';
+    }
+    if (err.code === 'invalid_credentials' || /invalid login credentials/i.test(err.message || '')) {
+      return 'Invalid email or password.';
+    }
+    return err.message || 'Authentication failed';
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -102,63 +107,48 @@ export default function AuthForm() {
     setSuccess('');
 
     try {
+      const { createClient } = await import('@/lib/auth/supabaseClient.client');
+      const supabase = createClient();
+
       if (mode === 'login') {
-        const response = await fetch('/api/login', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ email, password }),
-        });
-
-        const data = await response.json();
-        
-        if (!response.ok) {
-          setError(data.message || 'Login failed');
+        const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+        if (signInError || !data.session) {
+          setError(authErrorMessage(signInError ?? { message: 'Login failed' }));
           return;
         }
-
-        // After successful login, redirect to dashboard
+        await ensurePublicUser();
         router.push('/dashboard');
-      } else {
-        const response = await fetch('/api/register', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ email, password }),
-        });
-
-        const data = await response.json();
-        
-        if (!response.ok) {
-          if (response.status === 429) {
-            // Rate limit exceeded
-            setError(data.message || 'Registration limit exceeded');
-          } else {
-            setError(data.message || 'Registration failed');
-          }
-          return;
-        }
-
-        // Check if email verification is required
-        if (data.requiresEmailVerification) {
-          // Show success message with rate limit info
-          setSuccess(`Registration successful! Please check your email to verify your account.`);
-          // Clear the form
-          setEmail('');
-          setPassword('');
-          // Don't redirect - user needs to verify email first
-        } else {
-          // If no verification required, redirect to dashboard
-          router.push('/dashboard');
-        }
+        router.refresh();
+        return;
       }
+
+      const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || window.location.origin).replace(/\/$/, '');
+      const { data, error: signUpError } = await supabase.auth.signUp({
+        email,
+        password,
+        options: { emailRedirectTo: `${siteUrl}/api/auth/callback` },
+      });
+      if (signUpError) {
+        setError(authErrorMessage(signUpError));
+        return;
+      }
+
+      if (data.session) {
+        // Email confirmation disabled on the auth server: signed in immediately.
+        await ensurePublicUser();
+        router.push('/dashboard');
+        router.refresh();
+        return;
+      }
+
+      // Confirmation required (also returned for an already-registered email, by design).
+      setSuccess('Registration successful! Please check your email and click the link to activate your account.');
+      setEmail('');
+      setPassword('');
     } catch (err: unknown) {
       console.error('[AuthForm] Auth error (login/register)', {
         message: err instanceof Error ? err.message : String(err),
         name: err instanceof Error ? err.name : undefined,
-        stack: err instanceof Error ? err.stack : undefined,
         mode,
       });
       setError('Something went wrong. Please try again.');
@@ -202,6 +192,7 @@ export default function AuthForm() {
         <input
           type="email"
           placeholder="Email"
+          autoComplete="email"
           value={email}
           onChange={e => setEmail(e.target.value)}
           className="px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-[#f3aacb]"
@@ -210,6 +201,8 @@ export default function AuthForm() {
         <input
           type="password"
           placeholder="Password"
+          minLength={6}
+          autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
           value={password}
           onChange={e => setPassword(e.target.value)}
           className="px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-[#f3aacb]"

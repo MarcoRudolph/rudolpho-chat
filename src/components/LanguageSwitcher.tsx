@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { locales, localeLabels } from '../config/i18n';
+import { locales, localeLabels, applyDocumentLocale } from '../config/i18n';
 import type { Locale } from '../config/i18n';
 import { authedFetch } from '@/lib/auth/authedFetch';
 
@@ -27,12 +27,14 @@ export default function LanguageSwitcher({
     const savedLocale = localStorage.getItem('locale') || 'en';
     const validLocale = locales.includes(savedLocale as Locale) ? savedLocale : 'en';
     setCurrentLocale(validLocale);
+    applyDocumentLocale(validLocale);
     onLocaleChange?.(validLocale);
   }, [onLocaleChange]);
 
   const switchLocale = async (newLocale: string) => {
     setCurrentLocale(newLocale);
     localStorage.setItem('locale', newLocale);
+    applyDocumentLocale(newLocale);
     onLocaleChange?.(newLocale);
     setDropdownOpen(false);
 

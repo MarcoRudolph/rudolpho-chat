@@ -41,6 +41,9 @@
     "instagramDisconnected": "Instagram déconnecté",
     "autorespondingToDMs": "Réponses automatiques aux DM",
     "autorespondingToComments": "Réponses automatiques aux commentaires",
+    "autorespondSaved": "Enregistré",
+    "autorespondSaveFailed": "Impossible d'enregistrer le paramètre. Veuillez réessayer.",
+    "commentsAutorespondUnavailable": "Les réponses aux commentaires ne sont pas encore disponibles",
     "delayOfResponse": "Délai de réponse",
     "liveChatbot": "Chatbot en direct",
     "connectInstagram": "Connecter Instagram",
@@ -163,7 +166,46 @@
     },
     "footer": {
       "usageCounter": "{remaining} sur {total} tentatives restantes aujourd'hui"
-    }
+    },
+    "createPersonaCta": "Créer votre première persona",
+    "noLivePersonaHint": "Aucune persona n'est encore en ligne. Sélectionnez une persona et activez-la pour qu'elle réponde aux messages.",
+    "personaNotLiveYet": "« {name} » est enregistrée mais pas encore en ligne. Activez-la pour qu'elle réponde aux messages.",
+    "activateNow": "Activer maintenant",
+    "a11y": {
+      "addTo": "Ajouter une entrée à {section}",
+      "removeItem": "Supprimer « {item} »",
+      "editItem": "Modifier « {item} »",
+      "accountMenu": "Menu du compte",
+      "personaNameLabel": "Nom de la persona",
+      "personaDescriptionLabel": "Description de la persona",
+      "selectPersona": "Sélectionner une persona",
+      "activeLabel": "Active",
+      "activatePersona": "Persona « {name} » active",
+      "personaIsLive": "La persona « {name} » est en ligne",
+      "personaIsNotLive": "La persona « {name} » n'est pas en ligne",
+      "productLinkUrl": "URL du lien produit {index}",
+      "productLinkActionType": "Action du lien produit {index}",
+      "productLinkSendingBehavior": "Mode d'envoi du lien produit {index}"
+    },
+    "connectTelegram": "Connecter Telegram",
+    "telegramConnected": "Telegram connecté",
+    "telegramLinkCardTitle": "Compte Telegram",
+    "telegramLinkCardDescription": "Saisissez votre @nom d'utilisateur et votre numéro de téléphone. Nous envoyons un code de connexion via Telegram (session utilisateur MTProto, pas un bot). Lancez ensuite le worker telegram-user sur un serveur pour recevoir les messages privés.",
+    "telegramUsernameLabel": "Nom d'utilisateur Telegram",
+    "telegramUsernamePlaceholder": "votrenom (sans @)",
+    "telegramUsernameRequired": "Veuillez saisir votre nom d'utilisateur Telegram.",
+    "telegramUsernameInvalid": "Saisissez un nom d'utilisateur valide : 5 à 32 caractères, lettres, chiffres et tirets bas uniquement.",
+    "telegramPhoneLabel": "Numéro de téléphone",
+    "telegramPhonePlaceholder": "+33… (format international)",
+    "telegramPhoneRequired": "Veuillez saisir votre numéro de téléphone avec l'indicatif du pays.",
+    "telegramSendCode": "Envoyer le code de connexion",
+    "telegramCodeLabel": "Code de connexion",
+    "telegramCodePlaceholder": "Code reçu de Telegram",
+    "telegramCodeRequired": "Veuillez saisir le code envoyé par Telegram.",
+    "telegramChangePhone": "Utiliser un autre numéro de téléphone",
+    "telegramConnectError": "Une erreur est survenue. Vérifiez les journaux du serveur et les variables (TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION_SECRET).",
+    "telegramLoginRequired": "Connectez-vous pour relier Telegram.",
+    "telegramResendCode": "Renvoyer le code"
   },
   "landing": {
     "hero": {
@@ -392,5 +434,77 @@
       "content": "Ces Conditions d'utilisation sont soumises au droit allemand. Le for compétent est, dans la mesure légalement permise, le siège de notre entreprise."
     },
     "note": "Note : Ces Conditions d'utilisation peuvent être mises à jour selon les besoins. Les modifications importantes vous seront notifiées par e-mail."
+  },
+  "settings": {
+    "title": "Paramètres",
+    "backToDashboard": "Retour au tableau de bord",
+    "language": {
+      "title": "Langue",
+      "description": "Choisissez votre langue d'interface préférée."
+    },
+    "account": {
+      "title": "Paramètres du compte",
+      "change": "Modifier",
+      "changeEmail": "Modifier l'adresse e-mail",
+      "changeEmailDescription": "Votre adresse e-mail pour la connexion et les notifications",
+      "newEmailLabel": "Nouvelle adresse e-mail",
+      "emailInvalid": "Veuillez saisir une adresse e-mail valide.",
+      "emailConfirmationSent": "Consultez votre boîte de réception : nous avons envoyé un lien de confirmation. La modification prend effet après confirmation.",
+      "emailChangeFailed": "L'adresse e-mail n'a pas pu être modifiée. Veuillez réessayer.",
+      "changePassword": "Modifier le mot de passe",
+      "changePasswordDescription": "Renforcez la sécurité de votre compte",
+      "newPasswordLabel": "Nouveau mot de passe",
+      "confirmPasswordLabel": "Confirmer le nouveau mot de passe",
+      "passwordTooShort": "Le mot de passe doit contenir au moins {min} caractères.",
+      "passwordMismatch": "Les mots de passe ne correspondent pas.",
+      "passwordChanged": "Votre mot de passe a été modifié.",
+      "passwordChangeFailed": "Le mot de passe n'a pas pu être modifié. Veuillez réessayer."
+    },
+    "privacy": {
+      "title": "Confidentialité et données",
+      "downloadData": "Télécharger vos données",
+      "downloadDataDescription": "L'export dans l'application n'est pas encore disponible. Demandez une copie de vos données par e-mail à {email}.",
+      "downloadDataMailSubject": "Demande de copie de mes données",
+      "requestByEmail": "Demander par e-mail",
+      "deleteUserData": "Supprimer les données utilisateur",
+      "deleteUserDataDescription": "Supprimez toutes vos données tout en conservant votre compte pour la connexion",
+      "deleteUserDataButton": "Supprimer les données",
+      "deleteAccount": "Supprimer le compte",
+      "deleteAccountDescription": "Supprimez définitivement votre compte et toutes les données associées"
+    },
+    "notifications": {
+      "title": "Notifications",
+      "email": "Notifications par e-mail",
+      "emailDescription": "Nous n'envoyons que les e-mails essentiels concernant votre compte et la facturation. Les notifications configurables ne sont pas encore disponibles."
+    },
+    "integration": {
+      "title": "Intégration de la chat box",
+      "loginProvider": "Fournisseur de connexion",
+      "loginProviderDescription": "Le bouton de connexion utilise Instagram Login.",
+      "currentMode": "Mode actuel :"
+    },
+    "session": {
+      "title": "Session",
+      "logout": "Se déconnecter",
+      "logoutDescription": "Mettre fin à votre session actuelle",
+      "loggingOut": "Déconnexion..."
+    },
+    "deleteData": {
+      "confirm": "Voulez-vous vraiment supprimer toutes vos données ? Cette action est irréversible.",
+      "whatIsDeleted": "Ce qui sera supprimé :",
+      "items": {
+        "personas": "Tous les chatbots IA et personas créés",
+        "chats": "Historiques de chat et conversations",
+        "subscription": "Données d'abonnement et informations de paiement",
+        "settings": "Tous les paramètres et configurations",
+        "productLinks": "Liens produits et autres données personnelles"
+      },
+      "noteLabel": "Remarque :",
+      "note": "Votre compte est conservé et vous pouvez toujours vous connecter. Seules vos données personnelles sont supprimées.",
+      "deleting": "Suppression...",
+      "userNotFound": "Utilisateur introuvable. Veuillez vous reconnecter.",
+      "success": "Vos données ont été supprimées. Vous pouvez toujours vous connecter avec votre compte.",
+      "failed": "Vos données n'ont pas pu être supprimées. Veuillez réessayer."
+    }
   }
 }

@@ -12,3 +12,9 @@ export const localeLabels: Record<Locale, string> = {
   it: '🇮🇹 IT',
   pt: '🇵🇹 PT',
 };
+
+/** Review #21: keep `<html lang>` in sync with the client-side UI locale (stored in localStorage). */
+export function applyDocumentLocale(locale: string): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.lang = (locales as readonly string[]).includes(locale) ? locale : defaultLocale;
+}

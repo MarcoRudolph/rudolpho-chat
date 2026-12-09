@@ -41,6 +41,9 @@
     "instagramDisconnected": "Instagram disconnesso",
     "autorespondingToDMs": "Risposte automatiche ai DM",
     "autorespondingToComments": "Risposte automatiche ai commenti",
+    "autorespondSaved": "Salvato",
+    "autorespondSaveFailed": "Impossibile salvare l'impostazione. Riprova.",
+    "commentsAutorespondUnavailable": "Le risposte ai commenti non sono ancora disponibili",
     "delayOfResponse": "Ritardo di risposta",
     "liveChatbot": "Chatbot live",
     "connectInstagram": "Connetti Instagram",
@@ -163,7 +166,46 @@
     },
     "footer": {
       "usageCounter": "{remaining} di {total} tentativi rimasti oggi"
-    }
+    },
+    "createPersonaCta": "Crea la tua prima persona",
+    "noLivePersonaHint": "Nessuna persona è ancora attiva. Seleziona una persona e attivala perché inizi a rispondere ai messaggi.",
+    "personaNotLiveYet": "«{name}» è salvata ma non ancora attiva. Attivala perché inizi a rispondere ai messaggi.",
+    "activateNow": "Attiva ora",
+    "a11y": {
+      "addTo": "Aggiungi voce a {section}",
+      "removeItem": "Rimuovi «{item}»",
+      "editItem": "Modifica «{item}»",
+      "accountMenu": "Menu dell'account",
+      "personaNameLabel": "Nome della persona",
+      "personaDescriptionLabel": "Descrizione della persona",
+      "selectPersona": "Seleziona persona",
+      "activeLabel": "Attiva",
+      "activatePersona": "Persona «{name}» attiva",
+      "personaIsLive": "La persona «{name}» è attiva",
+      "personaIsNotLive": "La persona «{name}» non è attiva",
+      "productLinkUrl": "URL del link prodotto {index}",
+      "productLinkActionType": "Azione del link prodotto {index}",
+      "productLinkSendingBehavior": "Modalità di invio del link prodotto {index}"
+    },
+    "connectTelegram": "Collega Telegram",
+    "telegramConnected": "Telegram collegato",
+    "telegramLinkCardTitle": "Account Telegram",
+    "telegramLinkCardDescription": "Inserisci il tuo @nomeutente e il numero di telefono. Inviamo un codice di accesso tramite Telegram (sessione utente MTProto, non un bot). Poi avvia il worker telegram-user su un server per ricevere i messaggi diretti.",
+    "telegramUsernameLabel": "Nome utente Telegram",
+    "telegramUsernamePlaceholder": "tuonome (senza @)",
+    "telegramUsernameRequired": "Inserisci il tuo nome utente Telegram.",
+    "telegramUsernameInvalid": "Inserisci un nome utente valido: 5–32 caratteri, solo lettere, numeri e trattini bassi.",
+    "telegramPhoneLabel": "Numero di telefono",
+    "telegramPhonePlaceholder": "+39… (formato internazionale)",
+    "telegramPhoneRequired": "Inserisci il numero di telefono con il prefisso internazionale.",
+    "telegramSendCode": "Invia codice di accesso",
+    "telegramCodeLabel": "Codice di accesso",
+    "telegramCodePlaceholder": "Codice da Telegram",
+    "telegramCodeRequired": "Inserisci il codice che ti ha inviato Telegram.",
+    "telegramChangePhone": "Usa un altro numero di telefono",
+    "telegramConnectError": "Qualcosa è andato storto. Controlla i log del server e le variabili (TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION_SECRET).",
+    "telegramLoginRequired": "Accedi per collegare Telegram.",
+    "telegramResendCode": "Invia di nuovo il codice"
   },
   "landing": {
     "hero": {
@@ -392,5 +434,77 @@
       "content": "Questi Termini di utilizzo sono soggetti alla legge tedesca. La giurisdizione è, nella misura legalmente consentita, la sede della nostra azienda."
     },
     "note": "Nota: Questi Termini di utilizzo possono essere aggiornati secondo necessità. Modifiche significative ti verranno notificate via email."
+  },
+  "settings": {
+    "title": "Impostazioni",
+    "backToDashboard": "Torna alla dashboard",
+    "language": {
+      "title": "Lingua",
+      "description": "Scegli la lingua preferita per l'interfaccia."
+    },
+    "account": {
+      "title": "Impostazioni dell'account",
+      "change": "Modifica",
+      "changeEmail": "Modifica indirizzo e-mail",
+      "changeEmailDescription": "Il tuo indirizzo e-mail per l'accesso e le notifiche",
+      "newEmailLabel": "Nuovo indirizzo e-mail",
+      "emailInvalid": "Inserisci un indirizzo e-mail valido.",
+      "emailConfirmationSent": "Controlla la tua casella di posta: abbiamo inviato un link di conferma. La modifica sarà effettiva dopo la conferma.",
+      "emailChangeFailed": "Non è stato possibile modificare l'indirizzo e-mail. Riprova.",
+      "changePassword": "Modifica password",
+      "changePasswordDescription": "Migliora la sicurezza del tuo account",
+      "newPasswordLabel": "Nuova password",
+      "confirmPasswordLabel": "Conferma nuova password",
+      "passwordTooShort": "La password deve contenere almeno {min} caratteri.",
+      "passwordMismatch": "Le password non coincidono.",
+      "passwordChanged": "La tua password è stata modificata.",
+      "passwordChangeFailed": "Non è stato possibile modificare la password. Riprova."
+    },
+    "privacy": {
+      "title": "Privacy e dati",
+      "downloadData": "Scarica i tuoi dati",
+      "downloadDataDescription": "L'esportazione nell'app non è ancora disponibile. Richiedi una copia dei tuoi dati via e-mail a {email}.",
+      "downloadDataMailSubject": "Richiesta di copia dei miei dati",
+      "requestByEmail": "Richiedi via e-mail",
+      "deleteUserData": "Elimina dati utente",
+      "deleteUserDataDescription": "Elimina tutti i tuoi dati ma mantieni l'account per l'accesso",
+      "deleteUserDataButton": "Elimina dati",
+      "deleteAccount": "Elimina account",
+      "deleteAccountDescription": "Elimina in modo permanente il tuo account e tutti i dati associati"
+    },
+    "notifications": {
+      "title": "Notifiche",
+      "email": "Notifiche e-mail",
+      "emailDescription": "Inviamo solo e-mail essenziali sul tuo account e sulla fatturazione. Le notifiche configurabili non sono ancora disponibili."
+    },
+    "integration": {
+      "title": "Integrazione chat box",
+      "loginProvider": "Provider di accesso",
+      "loginProviderDescription": "Il pulsante di connessione usa Instagram Login.",
+      "currentMode": "Modalità attuale:"
+    },
+    "session": {
+      "title": "Sessione",
+      "logout": "Esci",
+      "logoutDescription": "Termina la sessione corrente",
+      "loggingOut": "Uscita in corso..."
+    },
+    "deleteData": {
+      "confirm": "Sei sicuro di voler eliminare tutti i tuoi dati? Questa azione non può essere annullata.",
+      "whatIsDeleted": "Cosa verrà eliminato:",
+      "items": {
+        "personas": "Tutti i chatbot IA e le personas creati",
+        "chats": "Cronologie chat e conversazioni",
+        "subscription": "Dati di abbonamento e informazioni di pagamento",
+        "settings": "Tutte le impostazioni e configurazioni",
+        "productLinks": "Link prodotto e altri dati personali"
+      },
+      "noteLabel": "Nota:",
+      "note": "Il tuo account resta attivo e puoi continuare ad accedere. Vengono eliminati solo i tuoi dati personali.",
+      "deleting": "Eliminazione in corso...",
+      "userNotFound": "Utente non trovato. Accedi di nuovo.",
+      "success": "I tuoi dati sono stati eliminati. Puoi continuare ad accedere con il tuo account.",
+      "failed": "Non è stato possibile eliminare i tuoi dati. Riprova."
+    }
   }
 }

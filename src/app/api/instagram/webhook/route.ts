@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/drizzle';
-import { instagramDmPending } from '@/drizzle/schema/instagram';
+import { enqueueInstagramDm } from '@/lib/instagram/dmQueue';
 import { recordInstagramMessage, type StoredMessageInput } from '@/lib/instagram/dmPipeline';
 import { verifyInstagramWebhookChallenge } from '@/lib/instagram/webhookVerify';
+import { resolveInstagramAppSecret, verifyInstagramWebhookSignature } from '@/lib/instagram/webhookSignature';
 
 export const runtime = 'nodejs';
 
@@ -45,46 +45,6 @@ function parseTimestamp(input: number | string | undefined, fallbackMs?: number)
   }
   const millis = parsed < 1_000_000_000_000 ? parsed * 1000 : parsed;
   return new Date(millis).toISOString();
-}
-
-function hexToBytes(hex: string): Uint8Array {
-  const normalized = hex.trim().toLowerCase();
-  const pairs = normalized.match(/.{1,2}/g) || [];
-  const bytes = pairs.map((pair) => Number.parseInt(pair, 16));
-  return new Uint8Array(bytes);
-}
-
-function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    const aByte = a[i] ?? 0;
-    const bByte = b[i] ?? 0;
-    diff |= aByte ^ bByte;
-  }
-  return diff === 0;
-}
-
-async function verifyRequestSignature(rawBody: string, signatureHeader: string, appSecret: string): Promise<boolean> {
-  const [algorithm, signatureHex] = signatureHeader.split('=');
-  if (algorithm !== 'sha256' || !signatureHex) {
-    return false;
-  }
-
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(appSecret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-
-  const digest = await crypto.subtle.sign('HMAC', key, enc.encode(rawBody));
-  const expected = new Uint8Array(digest);
-  const provided = hexToBytes(signatureHex);
-
-  return timingSafeEqual(expected, provided);
 }
 
 function mapMessagingEvent(igAccountId: string, event: InstagramMessagingEvent): StoredMessageInput {
@@ -203,8 +163,7 @@ export async function POST(request: NextRequest) {
   try {
     const rawBody = await request.text();
     const signature = request.headers.get('x-hub-signature-256');
-    const appSecret =
-      process.env.INSTAGRAM_APP_SECRET || process.env.META_APP_SECRET || process.env.FACEBOOK_APP_SECRET;
+    const appSecret = resolveInstagramAppSecret();
 
     console.log('Instagram webhook POST received', {
       hasSignature: Boolean(signature),
@@ -212,21 +171,18 @@ export async function POST(request: NextRequest) {
       rawBodyLength: rawBody.length,
     });
 
-    if (signature && appSecret) {
-      const validSignature = await verifyRequestSignature(rawBody, signature, appSecret);
-      if (!validSignature) {
-        console.error('Instagram webhook signature validation failed', {
-          hasSignature: Boolean(signature),
-          hasAppSecret: Boolean(appSecret),
-          rawBodyLength: rawBody.length,
-        });
-        return NextResponse.json({ error: 'Invalid webhook signature' }, { status: 401 });
+    // Fail closed: every POST must carry a valid signature before anything is parsed or written.
+    const signatureCheck = await verifyInstagramWebhookSignature(rawBody, signature, appSecret);
+    if (!signatureCheck.ok) {
+      if (signatureCheck.reason === 'missing_app_secret') {
+        console.error('Instagram webhook rejected: app secret is not configured on server');
+        return NextResponse.json({ error: 'Webhook signature secret is not configured' }, { status: 500 });
       }
-    } else {
-      console.warn('Instagram webhook signature check skipped', {
-        hasSignature: Boolean(signature),
-        hasAppSecret: Boolean(appSecret),
+      console.error('Instagram webhook signature validation failed', {
+        reason: signatureCheck.reason,
+        rawBodyLength: rawBody.length,
       });
+      return NextResponse.json({ error: 'Invalid webhook signature' }, { status: 401 });
     }
 
     const payload = JSON.parse(rawBody) as InstagramWebhookPayload;
@@ -266,6 +222,7 @@ export async function POST(request: NextRequest) {
     let duplicateCount = 0;
     let storeErrorCount = 0;
     let enqueuedCount = 0;
+    let enqueueErrorCount = 0;
     const storeFailures: Array<{ platformMessageId: string; igAccountId: string; threadKey: string; error?: string }> = [];
 
     for (const event of events) {
@@ -294,17 +251,15 @@ export async function POST(request: NextRequest) {
       const isIncomingDm =
         event.messageKind === 'dm' && event.direction === 'incoming' && typeof event.messageText === 'string';
 
-      if (isIncomingDm && inserted) {
+      // Enqueue for new AND duplicate deliveries: the enqueue is idempotent (unique on
+      // platform message ID), so a redelivery restores a job whose earlier enqueue failed.
+      if (isIncomingDm && (inserted || reason === 'duplicate')) {
         try {
-          await db.insert(instagramDmPending).values({
-            igAccountId: event.igAccountId,
-            threadKey: event.threadKey,
-            inboundPayload: event as unknown as Record<string, unknown>,
-            threadState: threadState as unknown as Record<string, unknown>,
-            status: 'pending',
-          });
-          enqueuedCount += 1;
+          if (await enqueueInstagramDm(event, threadState)) {
+            enqueuedCount += 1;
+          }
         } catch (error) {
+          enqueueErrorCount += 1;
           console.error('Instagram webhook failed to enqueue DM for processing', {
             platformMessageId: event.platformMessageId,
             igAccountId: event.igAccountId,
@@ -322,20 +277,26 @@ export async function POST(request: NextRequest) {
       duplicateCount,
       storeErrorCount,
       enqueuedCount,
+      enqueueErrorCount,
       dmCount: events.filter((item) => item.messageKind === 'dm').length,
       commentCount: events.filter((item) => item.messageKind === 'comment').length,
       entryCount: payload.entry?.length || 0,
     });
 
+    // Persist/enqueue failures are retryable: answer 503 so Meta redelivers. Already
+    // stored events dedupe on redelivery and their jobs are (re)created idempotently.
+    const retryable = storeErrorCount > 0 || enqueueErrorCount > 0;
+
     return NextResponse.json({
-      received: true,
+      received: !retryable,
       events: events.length,
       stored: storedCount,
       duplicates: duplicateCount,
       storeErrors: storeErrorCount,
       enqueued: enqueuedCount,
+      enqueueErrors: enqueueErrorCount,
       storeFailures: storeFailures.slice(0, 3),
-    });
+    }, { status: retryable ? 503 : 200 });
   } catch (error) {
     console.error('Instagram webhook parse error:', error);
     return NextResponse.json({ error: 'Invalid webhook payload' }, { status: 400 });

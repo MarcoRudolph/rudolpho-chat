@@ -49,20 +49,26 @@ export function useI18n(locale: string = 'en') {
   return useMemo(() => {
     const currentMessages = messages[locale as keyof typeof messages] || messages.en;
     
-    const resolveValue = (key: string): unknown => {
-      const keys = key.split('.');
-      let value: unknown = currentMessages;
-      
+    const lookup = (source: unknown, keys: string[]): unknown => {
+      let value: unknown = source;
       for (const k of keys) {
         if (value && typeof value === 'object' && k in value) {
           value = (value as Record<string, unknown>)[k];
         } else {
-          console.warn(`Translation key not found: ${key}`);
-          return key;
+          return undefined;
         }
       }
-
       return value;
+    };
+
+    // Review #21: a key missing in the active locale falls back to English, never to the raw key.
+    const resolveValue = (key: string): unknown => {
+      const keys = key.split('.');
+      const value = lookup(currentMessages, keys);
+      if (value !== undefined) return value;
+      const fallback = lookup(messages.en, keys);
+      console.warn(`Translation key not found for locale "${locale}": ${key}`);
+      return fallback !== undefined ? fallback : key;
     };
 
     const t = (key: string, params?: Record<string, string | number>): string => {

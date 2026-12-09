@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { db } from '@/drizzle';
 import {
   instagramConnections,
@@ -9,7 +9,9 @@ import {
 } from '@/drizzle/schema/instagram';
 import { estimateMessageCostMicros } from '@/lib/billing/openaiCost';
 import { creditsFromCostMicros, getPersonaReplyMaxChars, normalizePlan } from '@/lib/billing/plans';
-import { canAffordEstimatedMessage, recordUsageDebit } from '@/lib/billing/service';
+import { canAffordEstimatedMessage } from '@/lib/billing/service';
+import { deliverOutboundReply } from '@/lib/outbound/outboundReplies';
+import { isDmAutorespondEnabled } from '@/lib/autorespond/settings';
 import {
   buildSystemPrompt,
   generateAiReply,
@@ -92,6 +94,9 @@ class GraphApiRequestError extends Error {
 }
 
 const GRAPH_API_VERSION = 'v23.0';
+const SEND_TIMEOUT_MS = 30_000;
+/** Socket errors raised before the request could reach Meta: definitely not delivered. */
+const PRE_CONNECT_ERROR_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
 const DM_PIPELINE_DEBUG = process.env.DM_PIPELINE_DEBUG !== '0';
 
 function logDmDebug(event: string, details: Record<string, unknown>) {
@@ -201,7 +206,8 @@ async function sendInstagramDm(
   threadKey: string,
   recipientIgId: string,
   text: string,
-  accessToken: string
+  accessToken: string,
+  sourceMessageId: string
 ): Promise<{ platformMessageId: string }> {
   const endpoint = `https://graph.instagram.com/${GRAPH_API_VERSION}/${igAccountId}/messages`;
   let lastError: GraphApiRequestError | null = null;
@@ -217,9 +223,10 @@ async function sendInstagramDm(
         messaging_type: 'RESPONSE',
         message: { text },
       }),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
 
-    const payload = (await response.json()) as GraphApiResponsePayload;
+    const payload = (await response.json().catch(() => ({}))) as GraphApiResponsePayload;
 
     if (response.ok && payload.message_id) {
       await insertDeliveryAudit({
@@ -229,7 +236,7 @@ async function sendInstagramDm(
         status: 'succeeded',
         providerMessageId: payload.message_id,
         retryCount: attempt,
-        metadata: { recipientIgId },
+        metadata: { recipientIgId, sourceMessageId },
       });
       return { platformMessageId: payload.message_id };
     }
@@ -264,6 +271,7 @@ async function sendInstagramDm(
       metadata: {
         statusCode: lastError.statusCode,
         isRetryable: lastError.isRetryable,
+        sourceMessageId,
       },
     });
     throw lastError;
@@ -314,7 +322,7 @@ async function insertPromoAudit(input: {
   });
 }
 
-async function loadThreadState(igAccountId: string, threadKey: string): Promise<ThreadState> {
+export async function loadThreadState(igAccountId: string, threadKey: string): Promise<ThreadState> {
   const data = await db
     .select({
       incomingMessageCount: instagramThreads.incomingMessageCount,
@@ -334,6 +342,14 @@ async function loadThreadState(igAccountId: string, threadKey: string): Promise<
   };
 }
 
+/**
+ * Persists one message and updates its thread counters atomically (review #15).
+ *
+ * One transaction: the message insert is ON CONFLICT DO NOTHING on the unique platform id,
+ * and only a newly inserted message increments the thread counters — with SQL increments,
+ * so concurrent arrivals cannot lose updates and duplicates change nothing. Promo state is
+ * never written here (only setThreadPromoState writes it), so no stale value is re-written.
+ */
 export async function recordInstagramMessage(
   message: StoredMessageInput
 ): Promise<{
@@ -342,29 +358,92 @@ export async function recordInstagramMessage(
   reason: 'inserted' | 'duplicate' | 'error';
   errorMessage?: string;
 }> {
-  let existing: Array<{ platformMessageId: string }> = [];
+  const isIncoming = message.direction === 'incoming';
+  const sentAtDate = new Date(message.sentAt);
+
+  let result: { inserted: true; threadState: ThreadState } | { inserted: false };
   try {
-    existing = await db
-      .select({ platformMessageId: instagramMessages.platformMessageId })
-      .from(instagramMessages)
-      .where(eq(instagramMessages.platformMessageId, message.platformMessageId))
-      .limit(1);
+    result = await db.transaction(async (tx) => {
+      const insertedRows = await tx
+        .insert(instagramMessages)
+        .values({
+          igAccountId: message.igAccountId,
+          threadKey: message.threadKey,
+          platformMessageId: message.platformMessageId,
+          messageKind: message.messageKind,
+          direction: message.direction,
+          senderIgId: message.senderIgId,
+          recipientIgId: message.recipientIgId,
+          messageText: message.messageText,
+          sentAt: sentAtDate,
+          rawPayload: message.rawPayload,
+        })
+        .onConflictDoNothing({ target: instagramMessages.platformMessageId })
+        .returning({ id: instagramMessages.id });
+      if (insertedRows.length === 0) return { inserted: false as const };
+
+      const [thread] = await tx
+        .insert(instagramThreads)
+        .values({
+          igAccountId: message.igAccountId,
+          threadKey: message.threadKey,
+          participantIgId: message.participantIgId,
+          incomingMessageCount: isIncoming ? 1 : 0,
+          outgoingMessageCount: isIncoming ? 0 : 1,
+          lastIncomingAt: isIncoming ? sentAtDate : null,
+          lastOutgoingAt: isIncoming ? null : sentAtDate,
+          lastMessageAt: sentAtDate,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: [instagramThreads.igAccountId, instagramThreads.threadKey],
+          set: {
+            participantIgId: sql`coalesce(excluded.participant_ig_id, ${instagramThreads.participantIgId})`,
+            incomingMessageCount: sql`${instagramThreads.incomingMessageCount} + ${isIncoming ? 1 : 0}`,
+            outgoingMessageCount: sql`${instagramThreads.outgoingMessageCount} + ${isIncoming ? 0 : 1}`,
+            lastIncomingAt: sql`greatest(${instagramThreads.lastIncomingAt}, excluded.last_incoming_at)`,
+            lastOutgoingAt: sql`greatest(${instagramThreads.lastOutgoingAt}, excluded.last_outgoing_at)`,
+            lastMessageAt: sql`greatest(${instagramThreads.lastMessageAt}, excluded.last_message_at)`,
+            updatedAt: new Date(),
+          },
+        })
+        .returning({
+          incomingMessageCount: instagramThreads.incomingMessageCount,
+          outgoingMessageCount: instagramThreads.outgoingMessageCount,
+          lastPromoAt: instagramThreads.lastPromoAt,
+        });
+
+      return {
+        inserted: true as const,
+        threadState: {
+          incomingMessageCount: Number(thread?.incomingMessageCount ?? 0),
+          outgoingMessageCount: Number(thread?.outgoingMessageCount ?? 0),
+          lastPromoAt: thread?.lastPromoAt ? thread.lastPromoAt.toISOString() : null,
+        },
+      };
+    });
   } catch (error) {
-    console.error('[dmPipeline] Failed to check existing message', {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    console.error('[dmPipeline] Failed to record instagram message', {
       igAccountId: message.igAccountId,
       threadKey: message.threadKey,
       platformMessageId: message.platformMessageId,
-      error: error instanceof Error ? error.message : String(error),
+      direction: message.direction,
+      error: errorMessage,
     });
-      return {
-        inserted: false,
-        threadState: await loadThreadState(message.igAccountId, message.threadKey),
-        reason: 'error',
-        errorMessage: error instanceof Error ? error.message : String(error),
-      };
-    }
+    return {
+      inserted: false,
+      threadState: await loadThreadState(message.igAccountId, message.threadKey).catch(() => ({
+        incomingMessageCount: 0,
+        outgoingMessageCount: 0,
+        lastPromoAt: null,
+      })),
+      reason: 'error',
+      errorMessage,
+    };
+  }
 
-  if (existing.length > 0) {
+  if (!result.inserted) {
     logDmDebug('duplicate_message', {
       igAccountId: message.igAccountId,
       threadKey: message.threadKey,
@@ -377,122 +456,6 @@ export async function recordInstagramMessage(
     };
   }
 
-  let existingThread:
-    | {
-        incomingMessageCount: number;
-        outgoingMessageCount: number;
-        lastIncomingAt: Date | null;
-        lastOutgoingAt: Date | null;
-        lastPromoAt: Date | null;
-        lastPromoMessageId: string | null;
-      }
-    | undefined;
-
-  try {
-    const threadRows = await db
-      .select({
-        incomingMessageCount: instagramThreads.incomingMessageCount,
-        outgoingMessageCount: instagramThreads.outgoingMessageCount,
-        lastIncomingAt: instagramThreads.lastIncomingAt,
-        lastOutgoingAt: instagramThreads.lastOutgoingAt,
-        lastPromoAt: instagramThreads.lastPromoAt,
-        lastPromoMessageId: instagramThreads.lastPromoMessageId,
-      })
-      .from(instagramThreads)
-      .where(and(eq(instagramThreads.igAccountId, message.igAccountId), eq(instagramThreads.threadKey, message.threadKey)))
-      .limit(1);
-    existingThread = threadRows[0];
-  } catch (error) {
-    console.error('[dmPipeline] Failed to read instagram_threads row', {
-      igAccountId: message.igAccountId,
-      threadKey: message.threadKey,
-      platformMessageId: message.platformMessageId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-
-  const isIncoming = message.direction === 'incoming';
-  const incomingCount = Number(existingThread?.incomingMessageCount || 0) + (isIncoming ? 1 : 0);
-  const outgoingCount = Number(existingThread?.outgoingMessageCount || 0) + (isIncoming ? 0 : 1);
-  const sentAtDate = new Date(message.sentAt);
-
-  try {
-    await db
-      .insert(instagramThreads)
-      .values({
-        igAccountId: message.igAccountId,
-        threadKey: message.threadKey,
-        participantIgId: message.participantIgId,
-        incomingMessageCount: incomingCount,
-        outgoingMessageCount: outgoingCount,
-        lastIncomingAt: isIncoming ? sentAtDate : existingThread?.lastIncomingAt || null,
-        lastOutgoingAt: isIncoming ? existingThread?.lastOutgoingAt || null : sentAtDate,
-        lastMessageAt: sentAtDate,
-        lastPromoAt: existingThread?.lastPromoAt || null,
-        lastPromoMessageId: existingThread?.lastPromoMessageId || null,
-        updatedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: [instagramThreads.igAccountId, instagramThreads.threadKey],
-        set: {
-          participantIgId: message.participantIgId,
-          incomingMessageCount: incomingCount,
-          outgoingMessageCount: outgoingCount,
-          lastIncomingAt: isIncoming ? sentAtDate : existingThread?.lastIncomingAt || null,
-          lastOutgoingAt: isIncoming ? existingThread?.lastOutgoingAt || null : sentAtDate,
-          lastMessageAt: sentAtDate,
-          lastPromoAt: existingThread?.lastPromoAt || null,
-          lastPromoMessageId: existingThread?.lastPromoMessageId || null,
-          updatedAt: new Date(),
-        },
-        });
-  } catch (error) {
-    console.error('[dmPipeline] Failed to upsert instagram_threads row', {
-      igAccountId: message.igAccountId,
-      threadKey: message.threadKey,
-      platformMessageId: message.platformMessageId,
-      incomingCount,
-      outgoingCount,
-      error: error instanceof Error ? error.message : String(error),
-    });
-      return {
-        inserted: false,
-        threadState: await loadThreadState(message.igAccountId, message.threadKey),
-        reason: 'error',
-      errorMessage: error instanceof Error ? error.message : String(error),
-    };
-  }
-
-  try {
-    await db.insert(instagramMessages).values({
-      igAccountId: message.igAccountId,
-      threadKey: message.threadKey,
-      platformMessageId: message.platformMessageId,
-      messageKind: message.messageKind,
-      direction: message.direction,
-      senderIgId: message.senderIgId,
-      recipientIgId: message.recipientIgId,
-      messageText: message.messageText,
-      sentAt: sentAtDate,
-      rawPayload: message.rawPayload,
-    });
-  } catch (error) {
-    console.error('[dmPipeline] Failed to insert instagram_messages row', {
-      igAccountId: message.igAccountId,
-      threadKey: message.threadKey,
-      platformMessageId: message.platformMessageId,
-      direction: message.direction,
-      messageKind: message.messageKind,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return {
-      inserted: false,
-      threadState: await loadThreadState(message.igAccountId, message.threadKey),
-      reason: 'error',
-      errorMessage: error instanceof Error ? error.message : String(error),
-    };
-  }
-
   try {
     await db
       .update(instagramConnections)
@@ -501,7 +464,6 @@ export async function recordInstagramMessage(
   } catch (error) {
     console.error('[dmPipeline] Failed to mark webhook_verified on instagram_connections', {
       igAccountId: message.igAccountId,
-      threadKey: message.threadKey,
       platformMessageId: message.platformMessageId,
       error: error instanceof Error ? error.message : String(error),
     });
@@ -513,19 +475,10 @@ export async function recordInstagramMessage(
     platformMessageId: message.platformMessageId,
     direction: message.direction,
     messageKind: message.messageKind,
-    incomingCount,
-    outgoingCount,
+    ...result.threadState,
   });
 
-  return {
-    inserted: true,
-    threadState: {
-      incomingMessageCount: incomingCount,
-      outgoingMessageCount: outgoingCount,
-      lastPromoAt: existingThread?.lastPromoAt ? existingThread.lastPromoAt.toISOString() : null,
-    },
-    reason: 'inserted',
-  };
+  return { inserted: true, threadState: result.threadState, reason: 'inserted' };
 }
 
 /**
@@ -598,105 +551,171 @@ export async function processIncomingDm(input: DmOrchestrationInput): Promise<vo
   const subscriptionPlan = normalizePlan(await getUserPlan(connection.userId));
   const maxReplyChars = getPersonaReplyMaxChars(subscriptionPlan);
 
-  const affordability = await canAffordEstimatedMessage(connection.userId);
-  if (!affordability.allowed) {
-    await insertPromoAudit({
-      igAccountId: inboundMessage.igAccountId,
-      threadKey: inboundMessage.threadKey,
-      platformMessageId: inboundMessage.platformMessageId,
-      personaId: persona.id,
-      decision: 'promo_skipped',
-      reason: 'insufficient_credits',
-      metadata: {
-        requiredCredits: affordability.requiredCredits,
-        remainingCredits: affordability.remainingCredits,
-        estimatedCredits: creditsFromCostMicros(estimateMessageCostMicros()),
-      },
-    });
-    return;
-  }
+  const userId = connection.userId;
+  type PromoState = {
+    shouldSendPromo: boolean;
+    reason: string;
+    personaId: string;
+    selectedLinkUrl: string | null;
+    selectedActionType: string | null;
+    selectedSendingBehavior: string | null;
+  };
 
-  const aiReply = await generateAiReply(
-    buildSystemPrompt(persona, promoInstruction, 'instagram'),
-    history,
-    inboundMessage.messageText,
-    { maxReplyChars }
-  );
+  // Review #11: reply text is staged durably before debit/send; see lib/outbound/outboundReplies.
+  await deliverOutboundReply({
+    platform: 'instagram',
+    sourceMessageId: inboundMessage.platformMessageId,
+    canSend: (row) => isDmAutorespondEnabled(row.userId),
 
-  const usageDebit = await recordUsageDebit({
-    userId: connection.userId,
-    igAccountId: inboundMessage.igAccountId,
-    threadKey: inboundMessage.threadKey,
-    platformMessageId: inboundMessage.platformMessageId,
-    model: aiReply.model,
-    promptTokens: aiReply.promptTokens,
-    completionTokens: aiReply.completionTokens,
-    totalTokens: aiReply.totalTokens,
-    apiCostMicros: aiReply.apiCostMicros,
-    metadata: {
-      source: 'processIncomingDm',
+    stage: async () => {
+      if (!(await isDmAutorespondEnabled(userId))) {
+        await insertPromoAudit({
+          igAccountId: inboundMessage.igAccountId,
+          threadKey: inboundMessage.threadKey,
+          platformMessageId: inboundMessage.platformMessageId,
+          personaId: persona.id,
+          decision: 'promo_skipped',
+          reason: 'autorespond_disabled',
+        });
+        return null;
+      }
+
+      const affordability = await canAffordEstimatedMessage(userId);
+      if (!affordability.allowed) {
+        await insertPromoAudit({
+          igAccountId: inboundMessage.igAccountId,
+          threadKey: inboundMessage.threadKey,
+          platformMessageId: inboundMessage.platformMessageId,
+          personaId: persona.id,
+          decision: 'promo_skipped',
+          reason: 'insufficient_credits',
+          metadata: {
+            requiredCredits: affordability.requiredCredits,
+            remainingCredits: affordability.remainingCredits,
+            estimatedCredits: creditsFromCostMicros(estimateMessageCostMicros()),
+          },
+        });
+        return null;
+      }
+
+      const aiReply = await generateAiReply(
+        buildSystemPrompt(persona, promoInstruction, 'instagram'),
+        history,
+        inboundMessage.messageText as string,
+        { maxReplyChars }
+      );
+
+      const promo: PromoState = {
+        shouldSendPromo: decision.shouldSendPromo,
+        reason: decision.reason,
+        personaId: persona.id,
+        selectedLinkUrl: decision.shouldSendPromo ? decision.selectedLink.url : null,
+        selectedActionType: decision.shouldSendPromo ? decision.selectedLink.actionType || null : null,
+        selectedSendingBehavior: decision.shouldSendPromo ? decision.selectedLink.sendingBehavior || null : null,
+      };
+
+      return {
+        userId,
+        accountId: inboundMessage.igAccountId,
+        threadKey: inboundMessage.threadKey,
+        recipientId: inboundMessage.senderIgId as string,
+        replyText: aiReply.replyText,
+        debitKey: inboundMessage.platformMessageId,
+        usage: {
+          model: aiReply.model,
+          promptTokens: aiReply.promptTokens,
+          completionTokens: aiReply.completionTokens,
+          totalTokens: aiReply.totalTokens,
+          apiCostMicros: aiReply.apiCostMicros,
+        },
+        promo,
+        debitMetadata: { source: 'processIncomingDm' },
+      };
     },
-  });
-  if (!usageDebit.ok) {
-    await insertPromoAudit({
-      igAccountId: inboundMessage.igAccountId,
-      threadKey: inboundMessage.threadKey,
-      platformMessageId: inboundMessage.platformMessageId,
-      personaId: persona.id,
-      decision: 'promo_skipped',
-      reason: 'insufficient_credits_after_generation',
-      metadata: {
-        apiCostMicros: aiReply.apiCostMicros,
-        debitedCredits: usageDebit.creditsDebited,
-        remainingCredits: usageDebit.remainingCredits,
-      },
-    });
-    return;
-  }
 
-  const sent = await sendInstagramDm(
-    inboundMessage.igAccountId,
-    inboundMessage.threadKey,
-    inboundMessage.senderIgId,
-    aiReply.replyText,
-    accessToken
-  );
-
-  const sentAt = new Date().toISOString();
-  await recordInstagramMessage({
-    igAccountId: inboundMessage.igAccountId,
-    threadKey: inboundMessage.threadKey,
-    platformMessageId: sent.platformMessageId,
-    messageKind: 'dm',
-    direction: 'outgoing',
-    senderIgId: inboundMessage.igAccountId,
-    recipientIgId: inboundMessage.senderIgId,
-    messageText: aiReply.replyText,
-    sentAt,
-    rawPayload: {
-      sourceMessageId: inboundMessage.platformMessageId,
-      providerResponse: sent,
+    send: async (row) => {
+      try {
+        const sent = await sendInstagramDm(
+          row.accountId,
+          row.threadKey,
+          row.recipientId,
+          row.replyText,
+          accessToken,
+          row.sourceMessageId
+        );
+        return { kind: 'sent', providerMessageId: sent.platformMessageId };
+      } catch (error) {
+        if (error instanceof GraphApiRequestError) {
+          return { kind: 'rejected', error: error.message, retryable: error.isRetryable };
+        }
+        const code = (error as { cause?: { code?: string } })?.cause?.code;
+        const message = error instanceof Error ? error.message : String(error);
+        if (code && PRE_CONNECT_ERROR_CODES.has(code)) {
+          return { kind: 'rejected', error: `${message} (${code})`, retryable: true };
+        }
+        return { kind: 'unknown', error: message };
+      }
     },
-    participantIgId: inboundMessage.senderIgId,
-  });
 
-  if (decision.shouldSendPromo) {
-    await setThreadPromoState(inboundMessage.igAccountId, inboundMessage.threadKey, sent.platformMessageId);
-  }
+    // The delivery audit row is written right after Meta accepts the message, keyed by source id.
+    reconcile: async (row) => {
+      const audits = await db
+        .select({ status: instagramDeliveryAudit.status, providerMessageId: instagramDeliveryAudit.providerMessageId })
+        .from(instagramDeliveryAudit)
+        .where(
+          and(
+            eq(instagramDeliveryAudit.igAccountId, row.accountId),
+            eq(instagramDeliveryAudit.direction, 'outgoing'),
+            sql`${instagramDeliveryAudit.metadata}->>'sourceMessageId' = ${row.sourceMessageId}`,
+            gt(instagramDeliveryAudit.createdAt, row.createdAt)
+          )
+        );
+      const ok = audits.find((a) => a.status === 'succeeded' && a.providerMessageId);
+      if (ok?.providerMessageId) return { kind: 'sent', providerMessageId: ok.providerMessageId };
+      // Graph API offers no lookup by our key; without a success audit the outcome is unknown.
+      return { kind: 'unknown' };
+    },
 
-  await insertPromoAudit({
-    igAccountId: inboundMessage.igAccountId,
-    threadKey: inboundMessage.threadKey,
-    platformMessageId: sent.platformMessageId,
-    personaId: persona.id,
-    decision: decision.shouldSendPromo ? 'promo_sent' : 'promo_skipped',
-    reason: decision.reason,
-    selectedLinkUrl: decision.shouldSendPromo ? decision.selectedLink.url : null,
-    selectedActionType: decision.shouldSendPromo ? decision.selectedLink.actionType || null : null,
-    selectedSendingBehavior: decision.shouldSendPromo ? decision.selectedLink.sendingBehavior || null : null,
-    metadata: {
-      incomingMessageCount: threadState.incomingMessageCount,
-      outgoingMessageCount: threadState.outgoingMessageCount,
+    onSent: async (row) => {
+      const promo = row.promo as PromoState | null;
+      const recorded = await recordInstagramMessage({
+        igAccountId: row.accountId,
+        threadKey: row.threadKey,
+        platformMessageId: row.providerMessageId as string,
+        messageKind: 'dm',
+        direction: 'outgoing',
+        senderIgId: row.accountId,
+        recipientIgId: row.recipientId,
+        messageText: row.replyText,
+        sentAt: (row.sentAt ?? new Date()).toISOString(),
+        rawPayload: {
+          sourceMessageId: row.sourceMessageId,
+          providerResponse: { platformMessageId: row.providerMessageId },
+          outboundReplyId: row.id,
+        },
+        participantIgId: row.recipientId,
+      });
+      if (recorded.reason === 'error') throw new Error(`recording sent reply failed: ${recorded.errorMessage}`);
+      if (!recorded.inserted) return; // already recorded by an earlier attempt
+
+      if (promo?.shouldSendPromo) {
+        await setThreadPromoState(row.accountId, row.threadKey, row.providerMessageId as string);
+      }
+      await insertPromoAudit({
+        igAccountId: row.accountId,
+        threadKey: row.threadKey,
+        platformMessageId: row.providerMessageId,
+        personaId: promo?.personaId ?? null,
+        decision: promo?.shouldSendPromo ? 'promo_sent' : 'promo_skipped',
+        reason: promo?.reason ?? 'unknown',
+        selectedLinkUrl: promo?.selectedLinkUrl ?? null,
+        selectedActionType: promo?.selectedActionType ?? null,
+        selectedSendingBehavior: promo?.selectedSendingBehavior ?? null,
+        metadata: {
+          incomingMessageCount: threadState.incomingMessageCount,
+          outgoingMessageCount: threadState.outgoingMessageCount,
+        },
+      });
     },
   });
 }

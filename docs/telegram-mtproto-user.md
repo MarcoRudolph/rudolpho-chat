@@ -17,8 +17,8 @@ The app links **your real Telegram user account** via [GramJS](https://gram.js.o
 
 1. Dashboard: user enters **@username** (validated format) and **phone** → `POST /api/telegram-user/request-code`.
 2. User enters **SMS/Telegram code** → `POST /api/telegram-user/verify-code` → encrypted session saved in `telegram_user_sessions`.
-3. **Worker** (`npm run telegram:worker`): long-lived process that loads all `connected` sessions, listens for private DMs, inserts `telegram_dm_pending`, then calls `POST /api/telegram/process-pending` with the cron secret.
-4. Replies are sent with the same session via `gramjsSendMessageAsUser` inside `processIncomingTelegram`.
+3. **Worker** (`npm run telegram:worker`): long-lived process that re-checks `connected` sessions every 60s (logins after startup are picked up), listens for private DMs, inserts `telegram_dm_pending` with a due time from the persona delay, then calls `POST /api/telegram/process-pending` with the cron secret. Readiness: `GET /readyz`.
+4. `/api/telegram/process-pending` is also called every 2 min by `.github/workflows/process-pending.yml`, so delayed replies are sent once due. Replies are sent with the same session via `gramjsSendMessageAsUser` through `outbound_replies` (staged text, single debit, refund on definitive failure).
 
 ## Migrations
 

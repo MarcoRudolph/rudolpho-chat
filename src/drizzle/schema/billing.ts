@@ -48,7 +48,7 @@ export const billingLedger = pgTable(
     billingCycleId: uuid('billing_cycle_id')
       .notNull()
       .references(() => userBillingCycles.id, { onDelete: 'cascade' }),
-    eventType: text('event_type').notNull(), // grant | usage
+    eventType: text('event_type').notNull(), // grant | usage | refund | persona_generation
     creditsDelta: integer('credits_delta').notNull(),
     apiCostMicros: bigint('api_cost_micros', { mode: 'number' }).notNull().default(0),
     model: text('model'),

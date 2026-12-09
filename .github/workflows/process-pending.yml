@@ -7,9 +7,13 @@ jobs:
   call-api:
     runs-on: ubuntu-latest
     environment: production   # use environment secrets; create env named "production" in Settings
+    strategy:
+      fail-fast: false        # one platform failing must not skip the other
+      matrix:
+        platform: [instagram, telegram]
     steps:
-      - name: Call process-pending
+      - name: Call ${{ matrix.platform }} process-pending
         run: |
-          curl -sf -X POST "${{ secrets.APP_URL }}/api/instagram/process-pending" \
+          curl -sf -X POST "${{ secrets.APP_URL }}/api/${{ matrix.platform }}/process-pending" \
             -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
             -H "Content-Type: application/json"

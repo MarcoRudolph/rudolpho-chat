@@ -19,9 +19,10 @@
 
 ### Users Table
 - **SELECT**: `auth.uid()::text = id`
-- **UPDATE**: `auth.uid()::text = id`
-- **INSERT**: `auth.uid()::text = id`
+- **UPDATE**: `auth.uid()::text = id`, column grant limited to `locale`, `"updatedAt"` (migration 0016)
+- **INSERT**: ❌ Disabled for clients (migration 0016; rows are created server-side)
 - **DELETE**: ❌ Disabled
+- Billing columns (`subscription_*`, `is_pro`, `stripe_customer_id`) are server-only.
 
 ### Personas Table
 - **SELECT**: `auth.uid()::text = userId::text`
@@ -31,9 +32,7 @@
 
 ### Subscriptions Table
 - **SELECT**: `auth.uid()::text = user_id`
-- **UPDATE**: `auth.uid()::text = user_id`
-- **INSERT**: `auth.uid()::text = user_id`
-- **DELETE**: ❌ Disabled
+- **UPDATE / INSERT / DELETE**: ❌ Disabled for clients (migration 0016); mutated server-side only after verified Stripe events
 
 ### Webhook Events Table
 - **SELECT**: `auth.role() = 'authenticated'`

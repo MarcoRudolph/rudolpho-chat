@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import { db, resolvePostgresUrl } from '@/drizzle';
 import { instagramConnections } from '@/drizzle/schema/instagram';
-import { decodeOAuthState } from '@/lib/oauth/state';
+import { OAUTH_NONCE_COOKIE, resolveOAuthStateSecret, verifyOAuthState } from '@/lib/oauth/state';
 import { ensurePublicUserFromAuth } from '@/lib/users/ensurePublicUser';
 
 export const runtime = 'nodejs';
@@ -27,10 +27,12 @@ type InstagramLoginTokenResponse = {
   error_message?: string;
 };
 
-type OAuthState = {
-  flow?: string;
-  userId?: string | null;
-};
+class InstagramOwnershipConflictError extends Error {
+  constructor(igAccountId: string) {
+    super(`Instagram account ${igAccountId} is already linked to another user`);
+    this.name = 'InstagramOwnershipConflictError';
+  }
+}
 
 function extractApiErrorMessage(payload: unknown, fallback: string): string {
   if (!payload || typeof payload !== 'object') return fallback;
@@ -100,20 +102,6 @@ function normalizeInstagramLoginToken(payload: unknown): {
   };
 }
 
-function decodeState(rawState: string | null): OAuthState {
-  if (!rawState) return {};
-  if (rawState === 'instagram_login') {
-    return { flow: rawState };
-  }
-
-  try {
-    const parsed = decodeOAuthState<OAuthState>(rawState);
-    return parsed;
-  } catch {
-    return { flow: rawState };
-  }
-}
-
 async function subscribeInstagramAccountToApp(input: {
   igAccountId: string;
   accessToken: string;
@@ -166,12 +154,19 @@ async function upsertInstagramConnection(input: {
     updatedAt: new Date(),
   };
 
+  // Never silently move an existing connection to a different owner: only update rows that
+  // are unowned or already belong to this user.
+  const ownershipAllows = input.userId
+    ? or(isNull(instagramConnections.userId), eq(instagramConnections.userId, input.userId))
+    : isNull(instagramConnections.userId);
+
   try {
-    await db
+    const upserted = await db
       .insert(instagramConnections)
       .values(values)
       .onConflictDoUpdate({
         target: instagramConnections.igAccountId,
+        setWhere: ownershipAllows,
         set: {
           igUsername: input.igUsername || null,
           accessToken: input.accessToken || null,
@@ -181,8 +176,16 @@ async function upsertInstagramConnection(input: {
           status: 'connected',
           updatedAt: new Date(),
         },
-      });
+      })
+      .returning({ igAccountId: instagramConnections.igAccountId });
+
+    if (upserted.length === 0) {
+      throw new InstagramOwnershipConflictError(input.igAccountId);
+    }
   } catch (error) {
+    if (error instanceof InstagramOwnershipConflictError) {
+      throw error;
+    }
     const dbError = error as { code?: string; message?: string };
     const message = dbError?.message || '';
     const noConflictConstraint =
@@ -209,10 +212,18 @@ async function upsertInstagramConnection(input: {
         status: 'connected',
         updatedAt: new Date(),
       })
-      .where(eq(instagramConnections.igAccountId, input.igAccountId))
+      .where(and(eq(instagramConnections.igAccountId, input.igAccountId), ownershipAllows))
       .returning({ igAccountId: instagramConnections.igAccountId });
 
     if (updated.length === 0) {
+      const existing = await db
+        .select({ igAccountId: instagramConnections.igAccountId })
+        .from(instagramConnections)
+        .where(eq(instagramConnections.igAccountId, input.igAccountId))
+        .limit(1);
+      if (existing.length > 0) {
+        throw new InstagramOwnershipConflictError(input.igAccountId);
+      }
       await db.insert(instagramConnections).values(values);
     }
   }
@@ -251,6 +262,19 @@ async function resolveValidConnectionUserId(userId: string | null | undefined): 
 }
 
 export async function GET(request: NextRequest) {
+  const response = await handleCallback(request);
+  // One-use state: always drop the nonce cookie, whatever the outcome.
+  response.cookies.set(OAUTH_NONCE_COOKIE, '', {
+    httpOnly: true,
+    secure: new URL(request.url).protocol === 'https:',
+    sameSite: 'lax',
+    path: '/api/instagram/callback',
+    maxAge: 0,
+  });
+  return response;
+}
+
+async function handleCallback(request: NextRequest): Promise<NextResponse> {
   try {
     const { searchParams } = new URL(request.url);
     const code = searchParams.get('code');
@@ -286,11 +310,25 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const parsedState = decodeState(state);
-    const flow = parsedState.flow;
-    const flowUserId = parsedState.userId || null;
+    // State must be signed by us, unexpired, and bound to this browser's nonce cookie.
+    // The cookie is cleared on every outcome below, so a state can be used at most once.
+    const stateCheck = await verifyOAuthState(state, {
+      secret: resolveOAuthStateSecret(),
+      expectedNonce: request.cookies.get(OAUTH_NONCE_COOKIE)?.value,
+    });
+    if (!stateCheck.ok) {
+      console.error('Instagram callback rejected: invalid OAuth state', { reason: stateCheck.reason });
+      return NextResponse.redirect(
+        new URL(
+          '/dashboard?instagramConnected=false&instagramError=Invalid or expired login state. Please try again.',
+          normalizedSiteUrl
+        )
+      );
+    }
+    const flow = stateCheck.payload.flow;
+    const flowUserId = stateCheck.payload.userId;
     const connectionUserId = await resolveValidConnectionUserId(flowUserId);
-    const isInstagramLoginFlow = flow === 'instagram_login' || !flow;
+    const isInstagramLoginFlow = flow === 'instagram_login';
     let webhookSubscriptionFailed = false;
     let webhookSubscriptionError: string | null = null;
     if (isInstagramLoginFlow) {
@@ -388,6 +426,18 @@ export async function GET(request: NextRequest) {
           userId: connectionUserId,
         });
       } catch (error) {
+        if (error instanceof InstagramOwnershipConflictError) {
+          console.error('Instagram connection refused: account already linked to another user', {
+            igAccountId,
+            userId: flowUserId,
+          });
+          return NextResponse.redirect(
+            new URL(
+              '/dashboard?instagramConnected=false&instagramError=This Instagram account is already linked to another user',
+              normalizedSiteUrl
+            )
+          );
+        }
         const err = error instanceof Error ? error : new Error(String(error));
         const dbError = error as { code?: string; detail?: string };
         console.error('Instagram connection failed: Database write failed while linking Instagram account', {

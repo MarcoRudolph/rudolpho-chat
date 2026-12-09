@@ -34,6 +34,18 @@ function getCurrentMonthPeriod(now: Date): { start: Date; end: Date } {
   return { start, end };
 }
 
+/**
+ * Entitling subscriptions are filtered in SQL (review #14): a newer canceled/past_due row
+ * must not hide an older subscription that is still active or trialing.
+ */
+function entitledSubscriptionWhere(userId: string, now: Date) {
+  return and(
+    eq(subscriptions.userId, userId),
+    inArray(subscriptions.status, ['active', 'trialing']),
+    gt(subscriptions.currentPeriodEnd, now)
+  );
+}
+
 async function resolveActivePlanAndPeriod(userId: string, now = new Date()): Promise<BillingPeriod> {
   const rows = await db
     .select({
@@ -43,17 +55,12 @@ async function resolveActivePlanAndPeriod(userId: string, now = new Date()): Pro
       currentPeriodEnd: subscriptions.currentPeriodEnd,
     })
     .from(subscriptions)
-    .where(and(eq(subscriptions.userId, userId), gt(subscriptions.currentPeriodEnd, now)))
-    .orderBy(desc(subscriptions.createdAt))
+    .where(entitledSubscriptionWhere(userId, now))
+    .orderBy(desc(subscriptions.currentPeriodEnd), desc(subscriptions.createdAt))
     .limit(1);
 
   const row = rows[0];
-  if (
-    row &&
-    row.currentPeriodStart &&
-    row.currentPeriodEnd &&
-    (row.status === 'active' || row.status === 'trialing')
-  ) {
+  if (row && row.currentPeriodStart && row.currentPeriodEnd) {
     return {
       plan: normalizePlan(row.plan),
       periodStart: new Date(row.currentPeriodStart),
@@ -89,38 +96,58 @@ export async function ensureBillingCycle(userId: string, now = new Date()) {
     return existing[0];
   }
 
-  const inserted = await db
-    .insert(userBillingCycles)
-    .values({
-      userId,
-      plan: period.plan,
-      periodStart: period.periodStart,
-      periodEnd: period.periodEnd,
-      creditsTotal: planConfig.monthlyCredits,
-      creditsUsed: 0,
-      apiBudgetMicros: microsFromCredits(planConfig.monthlyCredits),
-      apiCostMicros: 0,
-    })
-    .returning();
+  // Concurrent first use: only one transaction inserts the cycle (unique on
+  // user/period) and its grant; the others re-read the winner's row.
+  return db.transaction(async (tx) => {
+    const inserted = await tx
+      .insert(userBillingCycles)
+      .values({
+        userId,
+        plan: period.plan,
+        periodStart: period.periodStart,
+        periodEnd: period.periodEnd,
+        creditsTotal: planConfig.monthlyCredits,
+        creditsUsed: 0,
+        apiBudgetMicros: microsFromCredits(planConfig.monthlyCredits),
+        apiCostMicros: 0,
+      })
+      .onConflictDoNothing({
+        target: [userBillingCycles.userId, userBillingCycles.periodStart, userBillingCycles.periodEnd],
+      })
+      .returning();
 
-  const cycle = inserted[0];
-  if (!cycle) {
-    throw new Error('Failed to create billing cycle');
-  }
+    const created = inserted[0];
+    if (created) {
+      await tx.insert(billingLedger).values({
+        userId,
+        billingCycleId: created.id,
+        eventType: 'grant',
+        creditsDelta: planConfig.monthlyCredits,
+        apiCostMicros: 0,
+        metadata: {
+          reason: 'cycle_grant',
+          plan: period.plan,
+        },
+      });
+      return created;
+    }
 
-  await db.insert(billingLedger).values({
-    userId,
-    billingCycleId: cycle.id,
-    eventType: 'grant',
-    creditsDelta: planConfig.monthlyCredits,
-    apiCostMicros: 0,
-    metadata: {
-      reason: 'cycle_grant',
-      plan: period.plan,
-    },
+    const [winner] = await tx
+      .select()
+      .from(userBillingCycles)
+      .where(
+        and(
+          eq(userBillingCycles.userId, userId),
+          eq(userBillingCycles.periodStart, period.periodStart),
+          eq(userBillingCycles.periodEnd, period.periodEnd)
+        )
+      )
+      .limit(1);
+    if (!winner) {
+      throw new Error('Failed to create billing cycle');
+    }
+    return winner;
   });
-
-  return cycle;
 }
 
 export async function getBillingUsageSummary(userId: string): Promise<BillingUsageSummary> {
@@ -156,10 +183,24 @@ export async function canAffordEstimatedMessage(userId: string): Promise<{
   };
 }
 
+class InsufficientCreditsRollback extends Error {
+  constructor(readonly creditsDebited: number, readonly remainingCredits: number) {
+    super('insufficient credits');
+  }
+}
+
+/**
+ * Debits usage credits exactly once per `platformMessageId` (review #10).
+ *
+ * One transaction: (1) insert the ledger row — the unique (event_type, platform_message_id)
+ * index makes a concurrent duplicate wait and then no-op; (2) conditionally increment the
+ * cycle only if enough credits remain. If (2) matches no row, the whole transaction rolls
+ * back, so there is no ledger row without a cycle increment and no overspend.
+ */
 export async function recordUsageDebit(input: {
   userId: string;
-  igAccountId: string;
-  threadKey: string;
+  igAccountId?: string | null;
+  threadKey?: string | null;
   platformMessageId: string;
   model: string;
   promptTokens: number;
@@ -169,60 +210,142 @@ export async function recordUsageDebit(input: {
   metadata?: Record<string, unknown>;
 }): Promise<{ ok: boolean; creditsDebited: number; remainingCredits: number }> {
   const cycle = await ensureBillingCycle(input.userId);
-  const existing = await db
-    .select({
-      id: billingLedger.id,
-      creditsDelta: billingLedger.creditsDelta,
-    })
-    .from(billingLedger)
-    .where(and(eq(billingLedger.eventType, 'usage'), eq(billingLedger.platformMessageId, input.platformMessageId)))
-    .limit(1);
-  if (existing[0]) {
-    const remainingExisting = Math.max(0, cycle.creditsTotal - cycle.creditsUsed);
-    return {
-      ok: true,
-      creditsDebited: Math.abs(existing[0].creditsDelta),
-      remainingCredits: remainingExisting,
-    };
-  }
-
   const creditsDebited = creditsFromCostMicros(input.apiCostMicros);
-  const currentRemaining = Math.max(0, cycle.creditsTotal - cycle.creditsUsed);
 
-  if (creditsDebited > currentRemaining) {
-    return { ok: false, creditsDebited, remainingCredits: currentRemaining };
+  try {
+    return await db.transaction(async (tx) => {
+      const ledger = await tx
+        .insert(billingLedger)
+        .values({
+          userId: input.userId,
+          billingCycleId: cycle.id,
+          eventType: 'usage',
+          creditsDelta: -creditsDebited,
+          apiCostMicros: input.apiCostMicros,
+          model: input.model,
+          promptTokens: input.promptTokens,
+          completionTokens: input.completionTokens,
+          totalTokens: input.totalTokens,
+          platformMessageId: input.platformMessageId,
+          igAccountId: input.igAccountId ?? null,
+          threadKey: input.threadKey ?? null,
+          metadata: input.metadata ?? null,
+        })
+        .onConflictDoNothing({ target: [billingLedger.eventType, billingLedger.platformMessageId] })
+        .returning({ id: billingLedger.id });
+
+      if (ledger.length === 0) {
+        // Already debited for this message: report the original debit, change nothing.
+        const [existing] = await tx
+          .select({ creditsDelta: billingLedger.creditsDelta, billingCycleId: billingLedger.billingCycleId })
+          .from(billingLedger)
+          .where(and(eq(billingLedger.eventType, 'usage'), eq(billingLedger.platformMessageId, input.platformMessageId)))
+          .limit(1);
+        const [current] = await tx
+          .select({ creditsTotal: userBillingCycles.creditsTotal, creditsUsed: userBillingCycles.creditsUsed })
+          .from(userBillingCycles)
+          .where(eq(userBillingCycles.id, existing?.billingCycleId ?? cycle.id))
+          .limit(1);
+        return {
+          ok: true,
+          creditsDebited: Math.abs(existing?.creditsDelta ?? 0),
+          remainingCredits: current ? Math.max(0, current.creditsTotal - current.creditsUsed) : 0,
+        };
+      }
+
+      const updated = await tx
+        .update(userBillingCycles)
+        .set({
+          creditsUsed: sql`${userBillingCycles.creditsUsed} + ${creditsDebited}`,
+          apiCostMicros: sql`${userBillingCycles.apiCostMicros} + ${input.apiCostMicros}`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(userBillingCycles.id, cycle.id),
+            sql`${userBillingCycles.creditsTotal} - ${userBillingCycles.creditsUsed} >= ${creditsDebited}`
+          )
+        )
+        .returning({ creditsTotal: userBillingCycles.creditsTotal, creditsUsed: userBillingCycles.creditsUsed });
+
+      const after = updated[0];
+      if (!after) {
+        const [current] = await tx
+          .select({ creditsTotal: userBillingCycles.creditsTotal, creditsUsed: userBillingCycles.creditsUsed })
+          .from(userBillingCycles)
+          .where(eq(userBillingCycles.id, cycle.id))
+          .limit(1);
+        throw new InsufficientCreditsRollback(
+          creditsDebited,
+          current ? Math.max(0, current.creditsTotal - current.creditsUsed) : 0
+        );
+      }
+
+      return {
+        ok: true,
+        creditsDebited,
+        remainingCredits: Math.max(0, after.creditsTotal - after.creditsUsed),
+      };
+    });
+  } catch (error) {
+    if (error instanceof InsufficientCreditsRollback) {
+      return { ok: false, creditsDebited: error.creditsDebited, remainingCredits: error.remainingCredits };
+    }
+    throw error;
   }
+}
 
-  await db
-    .update(userBillingCycles)
-    .set({
-      creditsUsed: sql`${userBillingCycles.creditsUsed} + ${creditsDebited}`,
-      apiCostMicros: sql`${userBillingCycles.apiCostMicros} + ${input.apiCostMicros}`,
-      updatedAt: new Date(),
-    })
-    .where(eq(userBillingCycles.id, cycle.id));
+/**
+ * Refunds a usage debit exactly once (review #11 refund policy: only when the provider
+ * definitively did not deliver). Inserts a `refund` ledger row keyed by the same
+ * platform_message_id and gives the credits back to the debited cycle, in one transaction.
+ * Returns the refunded credits (0 if nothing was debited or it was already refunded).
+ */
+type BillingTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-  await db.insert(billingLedger).values({
-    userId: input.userId,
-    billingCycleId: cycle.id,
-    eventType: 'usage',
-    creditsDelta: -creditsDebited,
-    apiCostMicros: input.apiCostMicros,
-    model: input.model,
-    promptTokens: input.promptTokens,
-    completionTokens: input.completionTokens,
-    totalTokens: input.totalTokens,
-    platformMessageId: input.platformMessageId,
-    igAccountId: input.igAccountId,
-    threadKey: input.threadKey,
-    metadata: input.metadata ?? null,
-  });
+export async function refundUsageDebit(debitKey: string, reason: string, tx?: BillingTransaction): Promise<number> {
+  const refundInTransaction = async (client: BillingTransaction): Promise<number> => {
+    const [usage] = await client
+      .select({
+        userId: billingLedger.userId,
+        billingCycleId: billingLedger.billingCycleId,
+        creditsDelta: billingLedger.creditsDelta,
+        igAccountId: billingLedger.igAccountId,
+        threadKey: billingLedger.threadKey,
+      })
+      .from(billingLedger)
+      .where(and(eq(billingLedger.eventType, 'usage'), eq(billingLedger.platformMessageId, debitKey)))
+      .limit(1);
+    const credits = Math.abs(usage?.creditsDelta ?? 0);
+    if (!usage || credits === 0) return 0;
 
-  return {
-    ok: true,
-    creditsDebited,
-    remainingCredits: Math.max(0, currentRemaining - creditsDebited),
+    const refund = await client
+      .insert(billingLedger)
+      .values({
+        userId: usage.userId,
+        billingCycleId: usage.billingCycleId,
+        eventType: 'refund',
+        creditsDelta: credits,
+        apiCostMicros: 0, // the API cost was really incurred; only the user's credits come back
+        platformMessageId: debitKey,
+        igAccountId: usage.igAccountId,
+        threadKey: usage.threadKey,
+        metadata: { reason },
+      })
+      .onConflictDoNothing({ target: [billingLedger.eventType, billingLedger.platformMessageId] })
+      .returning({ id: billingLedger.id });
+    if (refund.length === 0) return 0;
+
+    await client
+      .update(userBillingCycles)
+      .set({
+        creditsUsed: sql`greatest(0, ${userBillingCycles.creditsUsed} - ${credits})`,
+        updatedAt: new Date(),
+      })
+      .where(eq(userBillingCycles.id, usage.billingCycleId));
+    return credits;
   };
+  return tx ? refundInTransaction(tx) : db.transaction(refundInTransaction);
 }
 
 export async function getUserMessageStats(userId: string): Promise<{ received: number; sent: number }> {
@@ -265,12 +388,12 @@ export async function refreshUserEntitlementFromSubscription(userId: string): Pr
       currentPeriodEnd: subscriptions.currentPeriodEnd,
     })
     .from(subscriptions)
-    .where(and(eq(subscriptions.userId, userId), gt(subscriptions.currentPeriodEnd, new Date())))
-    .orderBy(desc(subscriptions.createdAt))
+    .where(entitledSubscriptionWhere(userId, new Date()))
+    .orderBy(desc(subscriptions.currentPeriodEnd), desc(subscriptions.createdAt))
     .limit(1);
 
   const row = rows[0];
-  if (!row || !row.currentPeriodEnd || (row.status !== 'active' && row.status !== 'trialing')) {
+  if (!row || !row.currentPeriodEnd) {
     return { plan: 'free', isPro: false, status: 'free', currentPeriodEnd: null };
   }
 

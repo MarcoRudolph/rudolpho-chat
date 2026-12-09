@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
+import HtmlLangSync from "@/components/HtmlLangSync";
 
 const inter = Inter({
   variable: "--font-inter",
@@ -36,7 +37,7 @@ export const metadata: Metadata = {
 export const viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
+  // Review #22: no maximumScale — users must be able to pinch-zoom on mobile.
 };
 
 export default function RootLayout({
@@ -54,6 +55,7 @@ export default function RootLayout({
       <body
         className={`${inter.variable} ${jetbrainsMono.variable} antialiased`}
       >
+        <HtmlLangSync />
         {children}
       </body>
     </html>

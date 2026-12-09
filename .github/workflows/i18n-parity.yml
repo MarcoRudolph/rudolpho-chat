@@ -1,0 +1,27 @@
+name: i18n parity
+
+# Review #21: fail PRs that add a translation key to one locale but not the others.
+on:
+  pull_request:
+    paths:
+      - 'src/messages/**'
+      - 'src/config/i18n.ts'
+      - 'src/lib/i18n/**'
+  push:
+    branches: [main]
+    paths:
+      - 'src/messages/**'
+      - 'src/config/i18n.ts'
+      - 'src/lib/i18n/**'
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run test:i18n
