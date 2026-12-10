@@ -13,6 +13,28 @@
   },
   "dashboard": {
     "title": "Dashboard",
+    "subtitle": {
+      "live": "Deine aktuellen Avatare",
+      "craft": "Verwalte deine Avatare",
+      "instagram": "Verbinde dein Instagram-Account",
+      "telegram": "Verbinde deinen Telegram-Account"
+    },
+    "nav": {
+      "connectInstagram": "Mit Instagram verbinden",
+      "connectTelegram": "Mit Telegram verbinden",
+      "live": "Live",
+      "craft": "Craft",
+      "connected": "Verbunden",
+      "notConnected": "Nicht verbunden",
+      "statusUnknown": "Status unbekannt"
+    },
+    "telegramStatus": {
+      "loading": "Telegram-Status wird geladen…",
+      "error": "Dein Telegram-Status konnte nicht geladen werden.",
+      "retry": "Erneut versuchen"
+    },
+    "simulateReviewDm": "Review-DM simulieren",
+    "simulatingReviewDm": "Test-DM wird erstellt...",
     "loading": "Lädt...",
     "welcome": "Willkommen in deinem Dashboard",
     "yourPersonas": "Deine Personas",

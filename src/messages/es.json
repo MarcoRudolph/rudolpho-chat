@@ -13,6 +13,28 @@
   },
   "dashboard": {
     "title": "Panel de control",
+    "subtitle": {
+      "live": "Tus avatares actuales",
+      "craft": "Gestiona tus avatares",
+      "instagram": "Conecta tu cuenta de Instagram",
+      "telegram": "Conecta tu cuenta de Telegram"
+    },
+    "nav": {
+      "connectInstagram": "Conectar con Instagram",
+      "connectTelegram": "Conectar con Telegram",
+      "live": "Live",
+      "craft": "Craft",
+      "connected": "Conectado",
+      "notConnected": "No conectado",
+      "statusUnknown": "Estado desconocido"
+    },
+    "telegramStatus": {
+      "loading": "Cargando el estado de Telegram…",
+      "error": "No se pudo cargar tu estado de Telegram.",
+      "retry": "Reintentar"
+    },
+    "simulateReviewDm": "Simular DM de revisión",
+    "simulatingReviewDm": "Creando DM de prueba...",
     "loading": "Cargando...",
     "welcome": "Bienvenido a tu panel de control",
     "yourPersonas": "Tus Personas",

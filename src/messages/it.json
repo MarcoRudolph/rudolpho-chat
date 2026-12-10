@@ -13,6 +13,28 @@
   },
   "dashboard": {
     "title": "Dashboard",
+    "subtitle": {
+      "live": "I tuoi avatar attuali",
+      "craft": "Gestisci i tuoi avatar",
+      "instagram": "Collega il tuo account Instagram",
+      "telegram": "Collega il tuo account Telegram"
+    },
+    "nav": {
+      "connectInstagram": "Connetti a Instagram",
+      "connectTelegram": "Connetti a Telegram",
+      "live": "Live",
+      "craft": "Craft",
+      "connected": "Connesso",
+      "notConnected": "Non connesso",
+      "statusUnknown": "Stato sconosciuto"
+    },
+    "telegramStatus": {
+      "loading": "Caricamento dello stato di Telegram…",
+      "error": "Impossibile caricare il tuo stato di Telegram.",
+      "retry": "Riprova"
+    },
+    "simulateReviewDm": "Simula DM di revisione",
+    "simulatingReviewDm": "Creazione del DM di test...",
     "loading": "Caricamento...",
     "welcome": "Benvenuto nella tua dashboard",
     "yourPersonas": "Le tue Persona",
