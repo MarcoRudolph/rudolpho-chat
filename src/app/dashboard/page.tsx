@@ -12,7 +12,15 @@ import { useI18n } from '@/hooks/useI18n';
 import LanguageSwitcher from '@/components/LanguageSwitcher';
 import Footer from '@/components/Footer';
 import { TelegramIntegrationPanel } from '@/components/dashboard/TelegramIntegrationPanel';
+import { DashboardSideMenu } from '@/components/dashboard/DashboardSideMenu';
 import { authedFetch } from '@/lib/auth/authedFetch';
+import { parseDashboardView, withDashboardView, type DashboardView } from '@/lib/dashboard/dashboardView';
+import { startTelegramStatusLoad, type TelegramStatus } from '@/lib/dashboard/telegramStatus';
+import {
+  LEGACY_INSTAGRAM_KEY,
+  instagramStorageKey,
+  resolveInstagramConnection,
+} from '@/lib/dashboard/instagramConnection';
 
 import isEqual from 'lodash.isequal';
 import { applyDocumentLocale } from '@/config/i18n';
@@ -133,9 +141,14 @@ function DashboardContent() {
     }>,
     transparencyMode: false,
   });
-  const [instagramConnected, setInstagramConnected] = useState(false);
-  const [dashboardTab, setDashboardTab] = useState<'live' | 'craft'>('live');
-  const [telegramConnected, setTelegramConnected] = useState(false);
+  const [instagramConnected, setInstagramConnected] = useState<boolean | null>(null);
+  const view = parseDashboardView(searchParams.get('view'));
+  const setView = (next: DashboardView) => {
+    window.history.replaceState(null, '', withDashboardView(window.location.href, next));
+  };
+  const [telegramStatus, setTelegramStatus] = useState<TelegramStatus>('loading');
+  const [telegramStatusReload, setTelegramStatusReload] = useState(0);
+  const [telegramMounted, setTelegramMounted] = useState(false);
   const [simulatingWebhook, setSimulatingWebhook] = useState(false);
   const [personas, setPersonas] = useState<{id: string, name: string, active?: boolean, transparencyMode?: boolean}[]>([]);
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>('');
@@ -972,21 +985,13 @@ function DashboardContent() {
 
   useEffect(() => {
     if (!userId) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await authedFetch(`/api/telegram/status?userId=${encodeURIComponent(userId)}`);
-        if (!res.ok || cancelled) return;
-        const data = (await res.json()) as { connected?: boolean };
-        if (!cancelled) setTelegramConnected(Boolean(data.connected));
-      } catch {
-        if (!cancelled) setTelegramConnected(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [userId]);
+    setTelegramStatus('loading');
+    return startTelegramStatusLoad((url) => authedFetch(url), userId, setTelegramStatus);
+  }, [userId, telegramStatusReload]);
+
+  useEffect(() => {
+    if (view === 'telegram') setTelegramMounted(true);
+  }, [view]);
 
   // Check and initialize AI template daily limit
   useEffect(() => {
@@ -1025,27 +1030,29 @@ function DashboardContent() {
   }, []);
 
   useEffect(() => {
+    if (!userId) return;
     const param = searchParams.get('instagramConnected');
     const instagramError = searchParams.get('instagramError');
-    if (param === 'true') {
-      setInstagramConnected(true);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('instagramConnected', 'true');
-        const url = new URL(window.location.href);
-        url.searchParams.delete('instagramConnected');
-        url.searchParams.delete('instagramError');
-        window.history.replaceState({}, '', url.toString());
-      }
-    } else if (param === 'false') {
-      setInstagramConnected(false);
-      if (instagramError) {
-        alert(`Instagram connection failed: ${instagramError}`);
-      }
-    } else if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('instagramConnected');
-      if (stored === 'true') setInstagramConnected(true);
+    const scopedKey = instagramStorageKey(userId);
+    const r = resolveInstagramConnection({
+      param,
+      stored: localStorage.getItem(scopedKey),
+      legacy: localStorage.getItem(LEGACY_INSTAGRAM_KEY),
+    });
+    setInstagramConnected(r.connected);
+    if (r.store === 'true') localStorage.setItem(scopedKey, 'true');
+    else if (r.store === 'remove') localStorage.removeItem(scopedKey);
+    if (r.removeLegacy) localStorage.removeItem(LEGACY_INSTAGRAM_KEY);
+    if (r.consumeParams) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('instagramConnected');
+      url.searchParams.delete('instagramError');
+      window.history.replaceState(null, '', url.toString());
     }
-  }, [searchParams]);
+    if (param === 'false' && instagramError) {
+      alert(`Instagram connection failed: ${instagramError}`);
+    }
+  }, [searchParams, userId]);
 
   // Review #19: saves read the LATEST form state through refs (never a stale render closure)
   // and are serialized: a save requested while one is in flight is coalesced into one follow-up
@@ -1700,61 +1707,75 @@ function DashboardContent() {
           )}
         </div>
         <h1 className="text-4xl font-extrabold tracking-wide">{String(t('dashboard.title') || 'Dashboard')}</h1>
-        <p className="text-sm mt-2 opacity-80">{String(t('dashboard.automateInstagram') || 'Automate your Instagram interactions')}</p>
-        <div className="mt-4 flex flex-wrap gap-3">
-          <button
-            type="button"
-            onClick={handleInstagramLogin}
-            className={`border font-semibold py-2 px-4 rounded-lg transition shadow-none ${instagramConnected ? 'bg-green-600 border-green-600 text-white' : 'bg-transparent text-white border-white hover:bg-white hover:text-indigo-700'}`}
-          >
-            {instagramConnected ? t('dashboard.instagramConnected') : t('dashboard.connectInstagram')}
-          </button>
-        </div>
-        <div className="mt-5 w-full max-w-xl">
-          <div className="inline-flex w-full rounded-xl bg-white/10 p-1">
-            <button
-              type="button"
-              onClick={() => setDashboardTab('live')}
-              className={`flex-1 rounded-lg px-4 py-2 text-sm font-semibold transition ${
-                dashboardTab === 'live'
-                  ? 'bg-white text-indigo-700 shadow-sm'
-                  : 'text-white/80 hover:text-white'
-              }`}
-            >
-              Live
-            </button>
-            <button
-              type="button"
-              onClick={() => setDashboardTab('craft')}
-              className={`flex-1 rounded-lg px-4 py-2 text-sm font-semibold transition ${
-                dashboardTab === 'craft'
-                  ? 'bg-white text-indigo-700 shadow-sm'
-                  : 'text-white/80 hover:text-white'
-              }`}
-            >
-              Craft
-            </button>
-          </div>
-        </div>
-        <TelegramIntegrationPanel
-          locale={currentLocale}
-          userId={userId}
-          telegramConnected={telegramConnected}
-          onConnected={() => setTelegramConnected(true)}
-        />
-        {isTestMode && instagramConnected && (
-          <button
-            onClick={handleSimulateWebhook}
-            disabled={simulatingWebhook}
-            className="mt-3 border border-amber-300 font-semibold py-2 px-4 rounded-lg transition shadow-none text-amber-100 hover:bg-amber-100 hover:text-slate-900 disabled:opacity-60"
-          >
-            {simulatingWebhook ? 'Creating test DM...' : 'Simulate Review DM'}
-          </button>
-        )}
+        <p className="text-sm mt-2 opacity-80">{t(`dashboard.subtitle.${view}`)}</p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {dashboardTab === 'craft' && (
+      <div className="flex flex-col gap-6 md:flex-row-reverse md:items-start">
+      <aside className="md:w-64 md:shrink-0">
+        <DashboardSideMenu
+          locale={currentLocale}
+          view={view}
+          onSelect={setView}
+          instagramConnected={instagramConnected}
+          telegramStatus={telegramStatus}
+        />
+      </aside>
+      <main className="min-w-0 flex-1">
+      {view === 'instagram' && (
+        <div className="bg-[#15192a]/80 backdrop-blur-lg rounded-xl shadow-2xl p-6 text-white">
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={handleInstagramLogin}
+              className={`border font-semibold py-2 px-4 rounded-lg transition shadow-none ${instagramConnected === true ? 'bg-green-600 border-green-600 text-white' : 'bg-transparent text-white border-white hover:bg-white hover:text-indigo-700'}`}
+            >
+              {instagramConnected === true ? t('dashboard.instagramConnected') : t('dashboard.connectInstagram')}
+            </button>
+            {isTestMode && instagramConnected === true && (
+              <button
+                type="button"
+                onClick={handleSimulateWebhook}
+                disabled={simulatingWebhook}
+                className="border border-amber-300 font-semibold py-2 px-4 rounded-lg transition shadow-none text-amber-100 hover:bg-amber-100 hover:text-slate-900 disabled:opacity-60"
+              >
+                {simulatingWebhook ? t('dashboard.simulatingReviewDm') : t('dashboard.simulateReviewDm')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {telegramMounted && (
+        <div hidden={view !== 'telegram'}>
+          {telegramStatus === 'loading' && (
+            <p role="status" className="bg-[#15192a]/80 backdrop-blur-lg rounded-xl shadow-2xl p-6 text-white">
+              {t('dashboard.telegramStatus.loading')}
+            </p>
+          )}
+          {telegramStatus === 'error' && (
+            <div className="bg-[#15192a]/80 backdrop-blur-lg rounded-xl shadow-2xl p-6 text-white">
+              <p role="alert">{t('dashboard.telegramStatus.error')}</p>
+              <button
+                type="button"
+                onClick={() => setTelegramStatusReload((n) => n + 1)}
+                className="mt-3 border border-white font-semibold py-2 px-4 rounded-lg transition shadow-none text-white hover:bg-white hover:text-indigo-700"
+              >
+                {t('dashboard.telegramStatus.retry')}
+              </button>
+            </div>
+          )}
+          {(telegramStatus === 'connected' || telegramStatus === 'disconnected') && (
+            <TelegramIntegrationPanel
+              locale={currentLocale}
+              userId={userId}
+              telegramConnected={telegramStatus === 'connected'}
+              onConnected={() => setTelegramStatus('connected')}
+            />
+          )}
+        </div>
+      )}
+      {(view === 'live' || view === 'craft') && (
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {view === 'craft' && (
         <div className="bg-[#15192a]/80 backdrop-blur-lg rounded-xl shadow-2xl p-6 text-white">
           <div className="flex items-center justify-between mb-4 gap-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -2679,8 +2700,8 @@ function DashboardContent() {
         </div>
         )}
 
-        <div className={`space-y-6 ${dashboardTab === 'live' ? 'md:col-span-2' : ''}`}>
-          {dashboardTab === 'live' && (
+        <div className={`space-y-6 ${view === 'live' ? 'lg:col-span-2' : ''}`}>
+          {view === 'live' && (
           <>
           {/* Deine Personas Section as Card */}
           <div className="bg-[#15192a]/80 backdrop-blur-lg rounded-xl shadow-2xl p-6 text-white mb-8">
@@ -2803,7 +2824,7 @@ function DashboardContent() {
                 <button
                   type="button"
                   onClick={() => {
-                    setDashboardTab('craft');
+                    setView('craft');
                     handlePersonaDropdownChange(NEW_PERSONA_OPTION_VALUE);
                   }}
                   className="bg-gradient-to-r from-green-500 to-emerald-600 text-white font-bold py-2 px-4 rounded-lg hover:from-green-600 hover:to-emerald-700 transition-all"
@@ -2816,7 +2837,7 @@ function DashboardContent() {
           </>
           )}
 
-          {dashboardTab === 'craft' && (
+          {view === 'craft' && (
           <>
           {/* System Prompt Section as Card */}
           <div className="bg-[#15192a]/80 backdrop-blur-lg rounded-xl shadow-2xl p-6 text-white">
@@ -2843,7 +2864,7 @@ function DashboardContent() {
           </>
           )}
 
-          {dashboardTab === 'live' && (
+          {view === 'live' && (
           <>
           <div className="bg-[#15192a]/80 backdrop-blur-lg rounded-xl shadow-2xl p-6 text-white">
             <div className="flex items-center gap-4 mb-4">
@@ -2961,7 +2982,7 @@ function DashboardContent() {
           </>
           )}
 
-          {dashboardTab === 'live' && (
+          {view === 'live' && (
           <>
           {/* Comment Settings (similar structure) */}
           <div className="bg-[#15192a]/80 backdrop-blur-lg rounded-xl shadow-2xl p-6 text-white">
@@ -3065,7 +3086,7 @@ function DashboardContent() {
           </>
           )}
 
-          {dashboardTab === 'craft' && (
+          {view === 'craft' && (
           <>
           {/* New Product Links Card */}
           <div className="bg-[#15192a]/80 backdrop-blur-lg rounded-xl shadow-2xl p-6 text-white">
@@ -3184,6 +3205,9 @@ function DashboardContent() {
           </>
           )}
         </div>
+      </div>
+      )}
+      </main>
       </div>
       {/* Action Buttons */}
       {saveMessage && <span className="ml-4 text-sm text-green-400">{saveMessage}</span>}
