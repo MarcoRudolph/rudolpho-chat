@@ -2768,9 +2768,6 @@ function DashboardContent() {
                   const selected = personas.find(p => p.id === selectedPersonaId || p.id === String(selectedPersonaId) || String(p.id) === selectedPersonaId);
                   
                   if (selected) {
-                    console.log('Selected persona for switch:', selected);
-                    console.log('Selected persona active status:', selected.active);
-                    
                     return (
                       <div className="flex items-center gap-4">
                         <div className="flex items-center gap-2">
