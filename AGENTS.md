@@ -26,7 +26,7 @@ This file is for future agents and maintainers. It is the fastest context handof
   - Telegram worker requires `telegram_user_sessions` and related `telegram_*` tables.
 - Required env categories:
   - DB/auth: `POSTGRES_URL`, Supabase keys.
-  - AI: `OPENAI_API_KEY`.
+  - AI: `OPENAI_API_KEY`. Model defaults to `gpt-5.6-terra` (`src/lib/persona/openaiModel.ts`); `OPENAI_MODEL` only accepts models with a probed profile there. `OPENAI_MODEL`, `OPENAI_COST_INPUT_PER_1M_USD` and `OPENAI_COST_OUTPUT_PER_1M_USD` are one configuration set — change and roll back all three together, or usage is billed at the wrong rate (unset rates bill 0).
   - Instagram: webhook verify token + app secret + IG access-token flow vars.
   - Telegram MTProto: `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_SECRET`.
   - Pending processors: `INSTAGRAM_CRON_SECRET` / `TELEGRAM_CRON_SECRET` / `CRON_SECRET`.

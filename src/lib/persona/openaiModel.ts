@@ -1,0 +1,63 @@
+/**
+ * Single source of truth for the OpenAI chat model used by persona generation and DM
+ * replies, and for the request parameters each model accepts.
+ *
+ * OpenAI retires models (gpt-3.5-turbo was shut down on 2026-10-23 and started returning
+ * 404 model_not_found) and newer models reject parameters older ones need, so a model is
+ * only usable here once its exact id has a profile that was probed against the live API.
+ * A model's name or version number says nothing about which parameters it accepts.
+ *
+ * CONFIGURATION SET: usage is billed with OPENAI_COST_INPUT_PER_1M_USD and
+ * OPENAI_COST_OUTPUT_PER_1M_USD (src/lib/billing/openaiCost.ts) regardless of the model,
+ * and both default to 0. OPENAI_MODEL and the two rates must therefore be changed
+ * together — when switching models and when rolling back.
+ */
+export const DEFAULT_OPENAI_CHAT_MODEL = 'gpt-5.6-terra';
+
+type ChatModelProfile = 'reasoning_none' | 'classic';
+
+/** Probed 2026-12-11. Add a model only together with a verified profile. */
+const CHAT_MODEL_PROFILES = new Map<string, ChatModelProfile>([
+  // Rejects `max_tokens`; accepts a non-default `temperature` only with reasoning_effort 'none'.
+  ['gpt-5.6-terra', 'reasoning_none'],
+  ['gpt-4o-mini', 'classic'],
+  ['gpt-4.1-mini', 'classic'],
+]);
+
+let warnedAboutOverride = false;
+
+export function getOpenAiChatModel(): string {
+  const override = process.env.OPENAI_MODEL?.trim();
+  if (!override) return DEFAULT_OPENAI_CHAT_MODEL;
+  if (CHAT_MODEL_PROFILES.has(override)) return override;
+  if (!warnedAboutOverride) {
+    warnedAboutOverride = true;
+    console.error(
+      `[openai-model] unsupported_openai_model_override: OPENAI_MODEL has no probed profile, using ${DEFAULT_OPENAI_CHAT_MODEL}`
+    );
+  }
+  return DEFAULT_OPENAI_CHAT_MODEL;
+}
+
+export type ChatCompletionParams =
+  | { max_completion_tokens: number; reasoning_effort: 'none'; temperature: number }
+  | { max_tokens: number; temperature: number };
+
+/** Body fragment (output budget + sampling) in the shape the given model accepts. */
+export function buildChatCompletionParams(
+  model: string,
+  options: { maxOutputTokens: number; temperature: number }
+): ChatCompletionParams {
+  const profile = CHAT_MODEL_PROFILES.get(model);
+  if (profile === 'reasoning_none') {
+    return {
+      max_completion_tokens: options.maxOutputTokens,
+      reasoning_effort: 'none',
+      temperature: options.temperature,
+    };
+  }
+  if (profile === 'classic') {
+    return { max_tokens: options.maxOutputTokens, temperature: options.temperature };
+  }
+  throw new Error('unsupported_openai_chat_model');
+}

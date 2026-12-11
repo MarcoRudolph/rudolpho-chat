@@ -4,6 +4,10 @@ import { db } from '@/drizzle';
 import { billingLedger, userBillingCycles } from '@/drizzle/schema/billing';
 import { BILLING_PLAN_CONFIG, normalizePlan, type BillingPlan } from './plans';
 import { ensureBillingCycle } from './service';
+import { personaUsageKey } from '@/lib/persona/personaGenerationConstants';
+
+// Defined in a client-safe module (the prompt form uses the limit); re-exported for server callers.
+export { PERSONA_PROMPT_MAX_CHARS, personaUsageKey } from '@/lib/persona/personaGenerationConstants';
 
 /**
  * Durable per-user quota for /api/generate-persona (review #7).
@@ -13,8 +17,6 @@ import { ensureBillingCycle } from './service';
  * OpenAI cost is debited afterwards via recordUsageDebit with platformMessageId
  * `persona:<reservationId>`, so generations also draw on the plan's credit budget.
  */
-
-export const PERSONA_PROMPT_MAX_CHARS = 500;
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -29,10 +31,6 @@ export type PersonaReservation =
   | { ok: true; reservationId: string; plan: BillingPlan }
   | { ok: false; reason: 'rate_limited'; limit: number; plan: BillingPlan }
   | { ok: false; reason: 'insufficient_credits'; remainingCredits: number; requiredCredits: number };
-
-export function personaUsageKey(reservationId: string): string {
-  return `persona:${reservationId}`;
-}
 
 export async function reservePersonaGeneration(userId: string): Promise<PersonaReservation> {
   const cycle = await ensureBillingCycle(userId);

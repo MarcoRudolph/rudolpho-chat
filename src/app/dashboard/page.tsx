@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import ProductLinkModal from '@/components/ui/ProductLinkModal';
 import AIPersonaBuilderModal from '@/components/ui/AIPersonaBuilderModal';
+import { mapGeneratedPersonaToPersonality } from '@/lib/persona/generatedPersona';
 import AddValueModal from '@/components/ui/AddValueModal';
 import EditValueModal from '@/components/ui/EditValueModal';
 
@@ -599,42 +600,7 @@ function DashboardContent() {
         
         // The AI response is already in the correct Personality format
         // Just ensure all required fields are present with defaults
-        const mappedPersonality = {
-          name: aiPersona?.name || '',
-          description: aiPersona?.description || '',
-          systemPrompt: aiPersona?.systemPrompt || '',
-          childhoodExperiences: aiPersona?.childhoodExperiences || {
-            personalDevelopment: [],
-            sexuality: [],
-            generalExperiences: [],
-            socialEnvironmentFriendships: [],
-            educationLearning: [],
-            familyRelationships: []
-          },
-          emotionalTriggers: aiPersona?.emotionalTriggers || [],
-          characterTraits: aiPersona?.characterTraits || [],
-          positiveTraits: aiPersona?.positiveTraits || {
-            socialCommunicative: [],
-            professionalCognitive: [],
-            personalIntrinsic: []
-          },
-          negativeTraits: aiPersona?.negativeTraits || [],
-          areasOfInterest: aiPersona?.areasOfInterest || [],
-          communicationStyle: {
-            tone: aiPersona?.communicationStyle?.tone || '',
-            wordChoice: aiPersona?.communicationStyle?.wordChoice || '',
-            responsePatterns: aiPersona?.communicationStyle?.responsePatterns || '',
-            humor: aiPersona?.communicationStyle?.humor || {
-              humorEnabled: false,
-              humorTypes: [],
-              humorIntensity: '',
-              humorExclusionTopics: []
-            }
-          },
-          delayMin: aiPersona?.delayMin || 5,
-          delayMax: aiPersona?.delayMax || 10,
-          transparencyMode: aiPersona?.transparencyMode ?? true
-        };
+        const mappedPersonality = mapGeneratedPersonaToPersonality(aiPersona);
         
         console.log('Mapped personality:', mappedPersonality);
         console.log('Character Traits from AI:', mappedPersonality.characterTraits);

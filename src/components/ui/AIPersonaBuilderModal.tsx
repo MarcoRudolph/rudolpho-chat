@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
+import { PERSONA_PROMPT_MAX_CHARS } from '@/lib/persona/personaGenerationConstants';
 
 interface AIPersonaBuilderModalProps {
   isOpen: boolean;
@@ -43,9 +44,13 @@ export default function AIPersonaBuilderModal({
             onChange={(e) => setPrompt(e.target.value)}
             onKeyPress={handleKeyPress}
             placeholder="Describe your desired persona or leave as 'random'"
+            maxLength={PERSONA_PROMPT_MAX_CHARS}
             className="w-full p-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-gray-900 min-h-[100px] resize-none"
             disabled={loading}
           />
+          <p className="text-xs text-gray-500 mt-1 text-right tabular-nums" aria-live="polite">
+            {prompt.length} / {PERSONA_PROMPT_MAX_CHARS}
+          </p>
            <p className="text-xs text-gray-500 mt-2">
              Tip: Be specific about personality traits, background, or style. Use &quot;random&quot; for AI-generated creativity.
            </p>

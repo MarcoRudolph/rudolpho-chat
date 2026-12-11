@@ -7,6 +7,7 @@ import {
   maxCompletionTokensForPersonaReply,
 } from '@/lib/billing/plans';
 import { type ProductLink } from '@/lib/instagram/productLinkDecision';
+import { buildChatCompletionParams, getOpenAiChatModel } from './openaiModel';
 
 export type PersonaRecord = {
   id: number;
@@ -163,7 +164,7 @@ export async function generateAiReply(
   const { maxReplyChars } = options;
   const lengthRule = `Reply length: your entire message must be between 1 and ${maxReplyChars} characters inclusive. Never exceed ${maxReplyChars} characters. Count spaces and punctuation.`;
 
-  const model = process.env.OPENAI_MODEL || 'gpt-3.5-turbo';
+  const model = getOpenAiChatModel();
   const messages = [
     { role: 'system', content: `${systemPrompt}\n${lengthRule}` },
     ...history.map((item) => ({ role: item.role, content: item.content })),
@@ -179,8 +180,10 @@ export async function generateAiReply(
     body: JSON.stringify({
       model,
       messages,
-      temperature: 0.7,
-      max_tokens: maxCompletionTokensForPersonaReply(maxReplyChars),
+      ...buildChatCompletionParams(model, {
+        maxOutputTokens: maxCompletionTokensForPersonaReply(maxReplyChars),
+        temperature: 0.7,
+      }),
     }),
   });
 
