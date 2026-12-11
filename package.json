@@ -22,7 +22,7 @@
     "cf:build": "npm run cf:assert-workers && npm run cf:guard-config && node scripts/export-env.js && opennextjs-cloudflare build",
     "cf:preview": "npm run cf:assert-workers && npm run cf:guard-config && opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "deploy:cloudflare": "npm run cf:build && npm run cf:deploy",
-    "cf:deploy": "npm run cf:guard-config && npx wrangler deploy --autoconfig=false",
+    "cf:deploy": "npm run cf:guard-config && node scripts/cf-deploy.js",
     "cf:typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts",
     "clean": "rimraf .next out",
     "test:stripe-webhook": "tsx --test test/stripe-webhook-store.test.ts",
@@ -80,6 +80,6 @@
     "tsx": "^4.21.0",
     "typescript": "^5",
     "typescript-eslint": "^8.57.2",
-    "wrangler": "^4.36.0"
+    "wrangler": "4.71.0"
   }
 }

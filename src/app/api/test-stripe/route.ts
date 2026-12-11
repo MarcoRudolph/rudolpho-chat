@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
 import { stripe } from '@/lib/stripe';
 
+// Without this Next.js runs the handler during `next build` and creates a Stripe customer on every build.
+export const dynamic = 'force-dynamic';
+
 export async function GET() {
   try {
     // Check if Stripe is available

@@ -8,3 +8,6 @@
 - 2026-03-25 20:22 UTC - Deployed Worker version `d6362496-6a99-4d81-9f0f-480736d87077` with `APP_BASE_URL`.
 - 2026-03-25 20:24 UTC - Verified webhook ingest end-to-end with controlled payload; `instagram_messages` and `instagram_dm_pending` received new rows.
 - 2026-03-25 20:24 UTC - Confirmed Meta dashboard sample wrapper payload (`sample.field/messages`) did not create DB rows by itself.
+- 2026-12-11 16:11 UTC - Cloudflare Workers Builds deploy failed with `Unknown arguments: experimental-autoconfig`: the lockfile bump in `7fe5738` moved wrangler 4.71.0 -> 4.162.0, which renamed the flag to `--autoconfig`, while the dashboard Deploy command still passes the old one. Pinned wrangler to exactly `4.71.0` (last version that deployed) so the dashboard command works again.
+- 2026-12-11 16:11 UTC - Added `npm run cf:deploy` (`scripts/cf-deploy.js`), which picks the autoconfig flag the installed wrangler supports. Set the Workers Builds Deploy command to `npm run cf:deploy` before upgrading wrangler again.
+- 2026-12-11 16:11 UTC - `/api/test-stripe` is now `force-dynamic`; it was executed during `next build` and called Stripe on every build.
