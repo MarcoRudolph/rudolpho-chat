@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "taskDescription": "Redesign Dashboard. Momentan haben wir einen Switch zwischen Live und Craft. Ich m\u00F6chte, dass dies mit einem Menu an der rechten Seite umgesetzt wird. Die Menuitems sind von Oben nach Unten \u0022Connect to Instagram\u0022, \u0022Connect to Telegram\u0022, Live, Craft. Wenn der User bereits Instagram und oder Telegram connected hat, soll das Item mit einer gr\u00FCnen Checkmark dargestellt werden. Nicht verbundene Portale sollen mit einem pulsierenden Ausrufezeichen dargestellt werden. Das Panel zur Telegram Konfiguration soll eine eigene Seite bekommen. Momentan erscheint es zentral unter der \u00DCberschrift Dashboard. \u00C4ndere den Text unter der \u00DCberschrift von \u0022Automatisiere deine Instagram-Interaktionen\u0022 zu den jeweiligen \u00DCberschriften von Live= \u0022Deine aktuellen Avatare\u0022, Craft = \u0022Verwalte deine Avatare\u0022, Insta connect = \u0022Verbinde dein Instagram-Account\u0022, oder Telegram connect = \u0022Verbinde deinen Telegram-Account\u0022. Beachte die Einhaltung der Translations",
+  "createdUtc": "2026-12-10T11:07:22.4803239+00:00",
+  "updatedUtc": "2026-12-10T11:31:24.1054053+00:00",
+  "dismissed": false,
+  "subtasksEnabled": false,
+  "workflowDirectory": null,
+  "implementationCompletedManually": false,
+  "phases": [
+    {
+      "phase": "Specification",
+      "status": "Completed",
+      "completedUtc": "2026-12-10T11:10:58.3915014+00:00"
+    },
+    {
+      "phase": "Simplifier",
+      "status": "Completed",
+      "completedUtc": "2026-12-10T11:13:14.4074483+00:00"
+    },
+    {
+      "phase": "Review",
+      "status": "Completed",
+      "completedUtc": "2026-12-10T11:15:33.1880059+00:00"
+    },
+    {
+      "phase": "ResolveReview",
+      "status": "Completed",
+      "completedUtc": "2026-12-10T11:19:58.2020855+00:00"
+    },
+    {
+      "phase": "Implementation",
+      "status": "Completed",
+      "completedUtc": "2026-12-10T11:31:24.1054037+00:00"
+    }
+  ]
+}
