@@ -277,3 +277,63 @@ test('unauthenticated, keyless and over-quota requests stop before the provider'
   const nonString = harness([]);
   assert.equal((await nonString.post(42)).status, 400);
 });
+
+// --- Every failure names its stage to the caller, without content ----------------------
+
+test('a failing quota check answers with its own code and logs the cause, not the query', async () => {
+  const cause = Object.assign(new Error('connect ECONNREFUSED 203.0.113.7:5435'), { code: 'ECONNREFUSED' });
+  const wrapped = Object.assign(new Error(`Failed query: insert into "billing_ledger" params: ${MARKER}`), { cause });
+  const h = harness([], {
+    reserve: async () => {
+      throw wrapped;
+    },
+  });
+  const res = await h.post('random');
+  assert.equal(res.status, 500);
+  assert.deepEqual(res.json, { error: 'Failed to generate persona', code: 'quota_check_failed' });
+  assert.equal(h.calls.fetch.length, 0);
+  assert.deepEqual(h.calls.logs, [
+    {
+      event: 'persona_quota_check_failed',
+      details: { errorCode: 'ECONNREFUSED', reason: 'connect ECONNREFUSED 203.0.113.7:5435' },
+    },
+  ]);
+  assert.equal(JSON.stringify(h.calls.logs).includes(MARKER), false);
+});
+
+test('a quota failure without a code or message still logs a bounded reason', async () => {
+  const h = harness([], {
+    reserve: async () => {
+      throw new Error('x'.repeat(500));
+    },
+  });
+  await h.post('random');
+  assert.equal(h.calls.logs[0]?.details.errorCode, undefined);
+  assert.equal(String(h.calls.logs[0]?.details.reason).length, 200);
+
+  const odd = harness([], {
+    reserve: async () => {
+      throw 'not an error';
+    },
+  });
+  assert.equal((await odd.post('random')).json.code, 'quota_check_failed');
+  assert.deepEqual(odd.calls.logs[0]?.details, {});
+});
+
+test('generation and safety failures answer with stage and category', async () => {
+  const provider = harness([{ status: 404, body: { error: { code: 'model_not_found', message: MARKER } } }]);
+  assert.deepEqual((await provider.post('random')).json, {
+    error: 'Failed to generate persona',
+    code: 'generation_provider_status',
+  });
+
+  const shape = harness([personaReply({ name: MARKER })]);
+  const shapeRes = await shape.post('random');
+  assert.equal(shapeRes.json.code, 'generation_invalid_shape');
+  assert.equal(JSON.stringify(shapeRes.json).includes(MARKER), false);
+
+  const safety = harness([new Error(MARKER)]);
+  const safetyRes = await safety.post('a calm yoga teacher');
+  assert.equal(safetyRes.status, 503);
+  assert.deepEqual(safetyRes.json, { error: 'Safety check unavailable', code: 'safety_network' });
+});

@@ -587,7 +587,9 @@ function DashboardContent() {
           throw new Error(errorData.message || `Content safety check failed: ${errorData.safetyIssue}`);
         }
         // 400 prompt too long, 401 signed out, 402 out of credits, 429 daily limit
-        throw new Error(errorData.message || errorData.error || 'Failed to generate persona');
+        // `code` names the failing server stage. A 5xx without one did not come from the handler.
+        const reason = errorData.message || errorData.error || 'Failed to generate persona';
+        throw new Error(`${reason} (HTTP ${res.status}${errorData.code ? `, ${errorData.code}` : ''})`);
       }
       const data = await res.json();
       console.log('Parsed JSON from /api/generate-persona:', data);

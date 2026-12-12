@@ -15,7 +15,10 @@ import { buildPersonaGenerationPrompt } from './personaGenerationPrompt';
  * - Only a persona that passes `generatedPersonaSchema` is returned.
  * - Reported token usage is debited exactly once, on every exit path.
  * - Logs carry stable categories only — never provider error text, model output or
- *   caught exceptions, all of which can contain what the user typed.
+ *   caught exceptions, all of which can contain what the user typed. The one exception is
+ *   the quota check: it only ever sees the user id, so its root cause is logged (bounded).
+ * - Every failure response carries a content-free `code` naming the stage that failed, so
+ *   a failed request can be told apart in the browser without access to the server logs.
  */
 
 const OPENAI_CHAT_COMPLETIONS_URL = 'https://api.openai.com/v1/chat/completions';
@@ -58,6 +61,27 @@ type Completion = { ok: true; content: string } | ({ ok: false } & Failure);
 const tokenCount = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 
+const failureCode = (stage: 'safety' | 'generation', failure: Failure) => `${stage}_${failure.category}`;
+
+const QUOTA_REASON_MAX_CHARS = 200;
+
+/**
+ * Root cause of a failed quota check. Query builders wrap driver errors in a message that
+ * repeats the statement and its parameters, so the innermost `cause` is used instead.
+ */
+function quotaFailureDetails(error: unknown): Record<string, unknown> {
+  let root: unknown = error;
+  for (let depth = 0; depth < 5 && root instanceof Error && root.cause instanceof Error; depth += 1) {
+    root = root.cause;
+  }
+  if (!(root instanceof Error)) return {};
+  const code = (root as { code?: unknown }).code;
+  return {
+    ...(typeof code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(code) ? { errorCode: code } : {}),
+    ...(root.message ? { reason: root.message.slice(0, QUOTA_REASON_MAX_CHARS) } : {}),
+  };
+}
+
 const failureDetails = (stage: 'safety' | 'generation', failure: Failure) => ({
   stage,
   category: failure.category,
@@ -97,9 +121,9 @@ export async function handleGeneratePersona(request: Request, deps: GeneratePers
   let reservation: PersonaReservation;
   try {
     reservation = await deps.reserve(userId);
-  } catch {
-    deps.log('persona_quota_check_failed', {});
-    return Response.json({ error: 'Failed to generate persona' }, { status: 500 });
+  } catch (error) {
+    deps.log('persona_quota_check_failed', quotaFailureDetails(error));
+    return Response.json({ error: 'Failed to generate persona', code: 'quota_check_failed' }, { status: 500 });
   }
   if (!reservation.ok) {
     if (reservation.reason === 'rate_limited') {
@@ -203,11 +227,12 @@ export async function handleGeneratePersona(request: Request, deps: GeneratePers
       }
       if (label !== 'safe') {
         // Fail closed: no completed "safe" verdict, no generation.
-        deps.log(
-          'persona_generation_failed',
-          failureDetails('safety', verdict.ok ? { category: 'unclassified' } : verdict)
+        const failure: Failure = verdict.ok ? { category: 'unclassified' } : verdict;
+        deps.log('persona_generation_failed', failureDetails('safety', failure));
+        return Response.json(
+          { error: 'Safety check unavailable', code: failureCode('safety', failure) },
+          { status: 503 }
         );
-        return Response.json({ error: 'Safety check unavailable' }, { status: 503 });
       }
     }
 
@@ -220,13 +245,20 @@ export async function handleGeneratePersona(request: Request, deps: GeneratePers
     );
     if (!generation.ok) {
       deps.log('persona_generation_failed', failureDetails('generation', generation));
-      return Response.json({ error: 'Failed to generate persona' }, { status: 500 });
+      return Response.json(
+        { error: 'Failed to generate persona', code: failureCode('generation', generation) },
+        { status: 500 }
+      );
     }
 
     const parsed = parseGeneratedPersona(generation.content);
     if (!parsed.ok) {
-      deps.log('persona_generation_failed', failureDetails('generation', { category: parsed.reason }));
-      return Response.json({ error: 'Failed to generate persona' }, { status: 500 });
+      const failure: Failure = { category: parsed.reason };
+      deps.log('persona_generation_failed', failureDetails('generation', failure));
+      return Response.json(
+        { error: 'Failed to generate persona', code: failureCode('generation', failure) },
+        { status: 500 }
+      );
     }
 
     return Response.json({ persona: parsed.persona });
