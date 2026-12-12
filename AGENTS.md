@@ -92,3 +92,74 @@ This file is for future agents and maintainers. It is the fastest context handof
 - 502 on Fly app: process crash loop (often missing tables/env).
 - Webhook receives events but no reply: message persisted but processor not running or blocked by delay/credits/affordability checks.
 - Telegram connected but no output: missing/invalid decrypted session or not authorized session.
+
+## Cloudflare: Investigating Production (verified 2026-12-12)
+
+Production is one Cloudflare Worker, `rudolpho-chat` (OpenNext build, entry `worker-wrapper.mjs`), serving `rudolpho-chat.de` and `www.rudolpho-chat.de`. There are two ways in. Pick by task, and check which one is authenticated before planning around it.
+
+| Task | Use |
+|---|---|
+| What is deployed, logs, build results, bindings, DNS, custom domains | Cloudflare MCP (`cloudflare-api`) |
+| Reproduce a bug in the real runtime | `npm run cf:preview` (local workerd, no login needed) |
+| Live log stream, set a secret, manual deploy, rollback | Wrangler (needs login or `CLOUDFLARE_API_TOKEN`) |
+
+### State of access
+
+- **Cloudflare MCP**: OAuth-connected. Confirm with its `whoami` tool. The account is the only one on the session, so `accountId` resolves by itself inside `execute`. Reads of Workers, observability, builds and DNS all work. Writes were not tested; a refused call names the permission it needs.
+- **Wrangler**: installed (`npx wrangler`, pinned in `package.json`) but **not logged in on the Hermes server**, and no `CLOUDFLARE_API_TOKEN` exists in `.env`. `npx wrangler whoami` tells you in two seconds. `wrangler login` needs a browser callback to localhost, so on this remote machine use an API token in the environment instead. Until then, every wrangler command that talks to the account fails; do not conclude that production is unreachable, use the MCP.
+- If the MCP tools are missing, the session needs re-authorization (`/mcp`). `uvx mcp2cli @cloudflare` is the shell fallback.
+
+### How deploys happen
+
+- Push to `main` on GitHub triggers Workers Builds: `npm run cf:build`, then `npx wrangler deploy`. Other branches only upload a version (`wrangler versions upload`), they do not go live.
+- Nobody deploys from this machine by default. A deploy changes production: ask Marco first.
+- `wrangler.toml` has `keep_vars = true` and no routes. Variables, secrets, the cron trigger (`*/1 * * * *`) and custom domains live in Cloudflare only, not in the repo. Read them through the MCP.
+- **This clone can be behind `origin/main`.** Run `git fetch` and compare `git log -1 origin/main` with the commit of the latest build before reasoning from local source about production behavior.
+
+### First five minutes of an incident
+
+All of these are `execute` calls on the MCP; `search` gives the exact schema of any endpoint.
+
+1. **What is live**: `GET /accounts/{accountId}/workers/scripts/rudolpho-chat/deployments`. The first entry is the active one, with version id and time.
+2. **Which commit that is**: take `tag` of the script from `GET /accounts/{accountId}/workers/scripts`, then `GET /accounts/{accountId}/builds/workers/{tag}/builds`. Each build has `build_outcome` and `build_trigger_metadata` (branch, commit hash). Build output: `GET /accounts/{accountId}/builds/builds/{build_uuid}/logs`.
+3. **Is it failing, and since when**: `POST /accounts/{accountId}/workers/observability/telemetry/query` with `view: "calculations"`, grouped by `$workers.scriptVersion.id`, `$workers.outcome` and `$workers.eventType`.
+4. **The log lines**: same endpoint with `view: "events"`, filtered to the failing request.
+5. **Config drift**: `GET .../scripts/rudolpho-chat/settings` lists bindings. Map to `name` and `type` only (see rules below).
+
+Query body that works:
+
+```js
+{
+  queryId: "adhoc",                              // any string for an inline query
+  timeframe: { from: Date.now() - 30 * 60e3, to: Date.now() },   // ms
+  view: "events",                                // or "calculations"
+  limit: 50,
+  parameters: {
+    datasets: ["cloudflare-workers"],
+    filters: [
+      { key: "$metadata.service", operation: "eq", type: "string", value: "rudolpho-chat" },
+      { key: "$metadata.level",   operation: "eq", type: "string", value: "error" },
+    ],
+    // calculations view only:
+    // calculations: [{ operator: "count" }],
+    // groupBys: [{ type: "string", value: "$workers.outcome" }],
+  },
+}
+```
+
+Events are in `result.events.events`; aggregates in `result.calculations[0].aggregates`. Useful fields: `$metadata.{level,message,error,requestId,type}`, `$workers.{outcome,eventType,scriptVersion.id,wallTimeMs,cpuTimeMs}`. All lines of one invocation share `$metadata.requestId`. Keep the timeframe narrow and pass `truncate: true`.
+
+### Reading the results
+
+- **Group by `$workers.scriptVersion.id` before calling anything broken.** A window that straddles a deploy mixes the old version's failures with the new version's successes and looks like an intermittent fault.
+- `outcome: "canceled"` on a `fetch` means the runtime gave up on a hung request. Here that has meant a database connection reused across requests (see `src/lib/db/requestScoped.ts`); the client sees a non-JSON 500.
+- A `scheduled` run that ends in `exception` after a few ms failed before any app code logged. Healthy cron runs log `[scheduled] process-pending response` with `status: 200`.
+- The invocation event of a cron run carries the cron expression as its message. The real error, if any, is in the other lines with the same `requestId`.
+- Pending jobs are triggered twice: the Worker cron every minute (Instagram only, via `worker-wrapper.mjs`) and the GitHub Actions workflow `process-pending.yml` every 2 minutes. A 401 there is a cron-secret mismatch between GitHub and the Worker variables.
+
+### Rules
+
+- The settings endpoint returns the **values** of `plain_text` bindings, and several credentials are stored as plain text on this Worker. Never return or print binding values; select `name` and `type`.
+- `secret_text` values cannot be read back by anyone. To test a route that needs one, call the deployed app, not a local copy.
+- Read freely. Changing variables, secrets, DNS, domains or the cron trigger, and any deploy or rollback, needs Marco's go-ahead for that specific change.
+- With wrangler authenticated: `npx wrangler tail rudolpho-chat --format pretty` for live logs, `npx wrangler versions list` and `npx wrangler rollback` for versions, `npx wrangler secret put NAME` for secrets. Never run plain `wrangler deploy` with a stale or dirty working tree; it ships whatever is on disk.
