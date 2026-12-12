@@ -1022,6 +1022,30 @@ function DashboardContent() {
     }
   }, [searchParams, userId]);
 
+  // The server's connection row for the signed-in user is the only source of truth.
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await authedFetch(`/api/instagram/status?userId=${encodeURIComponent(userId)}`);
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { connected?: boolean };
+        if (cancelled) return;
+        const connected = Boolean(data.connected);
+        setInstagramConnected(connected);
+        // Keep the per-user browser hint in step, so a stale 'true' cannot flash on the next load.
+        if (connected) localStorage.setItem(instagramStorageKey(userId), 'true');
+        else localStorage.removeItem(instagramStorageKey(userId));
+      } catch {
+        if (!cancelled) setInstagramConnected(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
   // Review #19: saves read the LATEST form state through refs (never a stale render closure)
   // and are serialized: a save requested while one is in flight is coalesced into one follow-up
   // save. This prevents duplicate creates and out-of-order PATCHes overwriting newer edits.
