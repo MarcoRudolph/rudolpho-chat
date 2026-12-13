@@ -345,8 +345,10 @@ export async function loadThreadState(igAccountId: string, threadKey: string): P
 /**
  * Persists one message and updates its thread counters atomically (review #15).
  *
- * One transaction: the message insert is ON CONFLICT DO NOTHING on the unique platform id,
- * and only a newly inserted message increments the thread counters — with SQL increments,
+ * One transaction: the thread row is ensured first (the live database enforces the
+ * message→thread foreign key per statement), then the message insert, which is ON CONFLICT
+ * DO NOTHING on the unique platform id, then the counter upsert. Only a newly inserted
+ * message increments the thread counters — with SQL increments,
  * so concurrent arrivals cannot lose updates and duplicates change nothing. Promo state is
  * never written here (only setThreadPromoState writes it), so no stale value is re-written.
  */
@@ -364,6 +366,18 @@ export async function recordInstagramMessage(
   let result: { inserted: true; threadState: ThreadState } | { inserted: false };
   try {
     result = await db.transaction(async (tx) => {
+      // The live database enforces instagram_messages (ig_account_id, thread_key) →
+      // instagram_threads, checked per statement: the thread row must exist first. Counters are
+      // still written only by the upsert below, and only for a newly inserted message.
+      await tx
+        .insert(instagramThreads)
+        .values({
+          igAccountId: message.igAccountId,
+          threadKey: message.threadKey,
+          participantIgId: message.participantIgId,
+          updatedAt: new Date(),
+        })
+        .onConflictDoNothing({ target: [instagramThreads.igAccountId, instagramThreads.threadKey] });
       const insertedRows = await tx
         .insert(instagramMessages)
         .values({

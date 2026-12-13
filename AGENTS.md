@@ -40,9 +40,12 @@ This file is for future agents and maintainers. It is the fastest context handof
   - Effect: health endpoint eventually returns `502` because process exits.
 - Worker-only images may not include migration artifacts; "run migration inside worker container" can fail. Prefer schema migration in deployment pipeline against the same `POSTGRES_URL`.
 - Strict TypeScript config (`noUncheckedIndexedAccess`) can break previously valid index access. Treat `arr[0]` as nullable.
+- The live database enforces foreign keys on the Instagram tables that the Drizzle schema does not declare. A message row needs its connection row and its thread row first. A database built only with drizzle-kit push has no such constraints; test/queue-billing-concurrency.test.ts adds the message→thread one itself.
+- DB-gated suites (test:queue-billing, test:instagram-account-id) need DISPOSABLE_DB_NAME=<database> next to their flag. They refuse to run unless POSTGRES_URL opens exactly that database (src/lib/testing/disposableDb.ts) and never run against postgres. Use a database name of your own per run; never adopt or drop a test database you did not create.
 
 ## Instagram Integration (Critical)
 
+- Account ID: instagram_connections.ig_account_id is the Instagram professional account ID — user_id of GET graph.instagram.com/me, the value of entry.id in webhooks. It is not the user_id returned by the OAuth token exchange (app-scoped). The callback reads it from /me and refuses to link without it.
 - Inbound:
   - `POST /api/instagram/webhook` verifies optional HMAC signature and parses both `messaging` and `changes` entries.
   - Messages/comments are normalized and written via `recordInstagramMessage`.

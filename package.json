@@ -27,6 +27,7 @@
     "clean": "rimraf .next out",
     "test:stripe-webhook": "tsx --test test/stripe-webhook-store.test.ts",
     "test:queue-billing": "tsx --test test/queue-billing-concurrency.test.ts",
+    "test:instagram-account-id": "tsx --test test/instagram-account-id.test.ts",
     "ops:backfill-refunds": "tsx src/scripts/backfill-outbound-refunds.ts"
   },
   "dependencies": {

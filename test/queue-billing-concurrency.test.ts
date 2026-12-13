@@ -2,10 +2,11 @@
  * Concurrency/integration tests for review findings #7–#15.
  *
  * Requires a DISPOSABLE Postgres with the current schema pushed:
- *   POSTGRES_URL=postgres://... npx drizzle-kit push --force
- *   POSTGRES_URL=postgres://... npm run test:queue-billing
+ *   DISPOSABLE_DB_NAME=<database> POSTGRES_URL=postgres://... npx drizzle-kit push --force
+ *   QUEUE_BILLING_TEST=1 DISPOSABLE_DB_NAME=<database> POSTGRES_URL=postgres://... npm run test:queue-billing
  * (The code under test uses the global `@/drizzle` db, which reads POSTGRES_URL.)
  * Guarded by QUEUE_BILLING_TEST=1 so it never runs against a real database by accident.
+ * The suite refuses to run unless POSTGRES_URL opens exactly that database, and never runs against `postgres`.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,8 +28,12 @@ import {
   selectInstagramPendingCandidates,
 } from '../src/lib/instagram/dmQueue';
 import { recordInstagramMessage, type StoredMessageInput } from '../src/lib/instagram/dmPipeline';
+import { assertDisposableDatabase } from '../src/lib/testing/disposableDb';
 
-const skip = process.env.QUEUE_BILLING_TEST === '1' ? false : 'set QUEUE_BILLING_TEST=1 with a disposable POSTGRES_URL';
+const skip =
+  process.env.QUEUE_BILLING_TEST === '1'
+    ? false
+    : 'set QUEUE_BILLING_TEST=1, DISPOSABLE_DB_NAME=<database> and a POSTGRES_URL that opens exactly that database';
 
 async function newUser(): Promise<string> {
   const id = randomUUID();
@@ -48,6 +53,20 @@ const debit = (userId: string, platformMessageId: string, credits: number) =>
   });
 
 test('review #7-#15 concurrency', { skip }, async (t) => {
+  await assertDisposableDatabase();
+
+  // The live database has this foreign key; `drizzle-kit push` does not create it (spec 2.3).
+  // A no-op where the constraint already exists.
+  await db.execute(sql`
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'instagram_messages_thread_fkey') THEN
+        ALTER TABLE instagram_messages ADD CONSTRAINT instagram_messages_thread_fkey
+          FOREIGN KEY (ig_account_id, thread_key)
+          REFERENCES instagram_threads (ig_account_id, thread_key) ON DELETE CASCADE;
+      END IF;
+    END $$;
+  `);
+
   await t.test('#10 concurrent first use creates one cycle and one grant', async () => {
     const userId = await newUser();
     await Promise.all(Array.from({ length: 8 }, () => ensureBillingCycle(userId)));
@@ -180,6 +199,10 @@ test('review #7-#15 concurrency', { skip }, async (t) => {
       await db.delete(instagramDmPending).where(eq(instagramDmPending.platformMessageId, mid));
       await db.delete(instagramMessages).where(eq(instagramMessages.platformMessageId, mid));
     });
+    await db
+      .insert(instagramThreads)
+      .values({ igAccountId: 'ig_test', threadKey: `dm:${mid}` })
+      .onConflictDoNothing();
     await db.insert(instagramMessages).values({
       igAccountId: 'ig_test',
       threadKey: `dm:${mid}`,

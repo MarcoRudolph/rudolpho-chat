@@ -132,6 +132,45 @@ async function subscribeInstagramAccountToApp(input: {
   }
 }
 
+// Webhooks identify the account by its Instagram professional account ID: `user_id` of GET /me.
+// The token exchange's `user_id` and /me's `id` are the app-scoped ID and must never be stored.
+// A failure is described only by a fixed reason, the HTTP status and Meta's numeric error code:
+// the request URL carries the token, and Meta's message or an exception text may quote it.
+async function fetchInstagramAccountId(accessToken: string): Promise<{
+  igAccountId: string | null;
+  reason?: 'http_error' | 'missing_user_id' | 'network_error';
+  status?: number;
+  apiErrorCode?: number;
+}> {
+  try {
+    const url = new URL('https://graph.instagram.com/v23.0/me');
+    url.searchParams.set('fields', 'user_id');
+    url.searchParams.set('access_token', accessToken);
+    const response = await fetch(url.toString(), { method: 'GET' });
+    const payload = await parseJsonOrNull(response);
+    const record = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    if (!response.ok) {
+      const apiError =
+        record.error && typeof record.error === 'object' ? (record.error as Record<string, unknown>) : null;
+      return {
+        igAccountId: null,
+        reason: 'http_error',
+        status: response.status,
+        apiErrorCode: typeof apiError?.code === 'number' ? apiError.code : undefined,
+      };
+    }
+    const first = Array.isArray(record.data) ? (record.data[0] as Record<string, unknown> | null | undefined) : null;
+    const userId = record.user_id ?? first?.user_id;
+    // Strings only: a JSON number of this size has already lost digits to rounding.
+    if (typeof userId === 'string' && /^\d+$/.test(userId)) {
+      return { igAccountId: userId };
+    }
+    return { igAccountId: null, reason: 'missing_user_id', status: response.status };
+  } catch {
+    return { igAccountId: null, reason: 'network_error' };
+  }
+}
+
 async function upsertInstagramConnection(input: {
   igAccountId: string;
   igUsername?: string | null;
@@ -403,15 +442,17 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
       const tokenToStore = normalizedToken.accessToken;
       const tokenExpiresIn = normalizedToken.expiresIn;
 
-      const igAccountId = normalizedToken.userId;
+      const accountLookup = await fetchInstagramAccountId(tokenToStore);
+      const igAccountId = accountLookup.igAccountId;
       if (!igAccountId) {
-        console.error('Instagram callback failed: token exchange returned no user_id', {
-          status: tokenResponse.status,
-          responseShape: tokenPayload,
+        console.error('Instagram callback failed: could not read the Instagram professional account ID', {
+          reason: accountLookup.reason ?? 'unknown',
+          status: accountLookup.status ?? null,
+          apiErrorCode: accountLookup.apiErrorCode ?? null,
         });
         return NextResponse.redirect(
           new URL(
-            '/dashboard?instagramConnected=false&instagramError=Instagram token exchange returned no user_id',
+            '/dashboard?instagramConnected=false&instagramError=Could not read Instagram account ID. Please try again.',
             normalizedSiteUrl
           )
         );
