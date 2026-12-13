@@ -44,3 +44,6 @@ next-env.d.ts
 .wrangler/
 .open-next/
 cloudflare-env.d.ts
+
+# task working folders (local only)
+TASK_WEBHOOK/
