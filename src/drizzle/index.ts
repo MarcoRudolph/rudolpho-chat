@@ -2,6 +2,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { createRequestScoped } from "../lib/db/requestScoped";
+import { describeDbError } from "../lib/db/describeDbError";
 import * as schema from "./schema";
 
 type DrizzleDb = ReturnType<typeof drizzle<typeof schema>>;
@@ -53,8 +54,50 @@ const ensureDb = createRequestScoped<DrizzleDb>(currentRequestScope, () => {
     throw new Error("POSTGRES_URL is not configured in process.env or Cloudflare bindings.");
   }
 
-  return drizzle(new Pool({ connectionString }), { schema });
+  return drizzle(logFailures(new Pool({ connectionString })), { schema });
 });
+
+/**
+ * Logs why a database call failed. Drizzle rethrows every failure as "Failed query: ..." and
+ * keeps the reason in `cause`, which callers rarely log; without this line a connect timeout
+ * and a constraint violation look the same in the logs. Bound values are never logged.
+ */
+function logFailures(pool: Pool): Pool {
+  const report = (operation: "query" | "connect", startedAt: number) => (error: unknown) => {
+    console.error("[db] call failed", {
+      operation,
+      elapsedMs: Date.now() - startedAt,
+      errors: describeDbError(error),
+    });
+  };
+
+  // An idle client that errors would otherwise be an unhandled 'error' event.
+  pool.on("error", (error) => {
+    console.error("[db] idle client error", { errors: describeDbError(error) });
+  });
+
+  const query = pool.query.bind(pool) as (...args: unknown[]) => unknown;
+  pool.query = ((...args: unknown[]) => {
+    const startedAt = Date.now();
+    const result = query(...args);
+    if (result instanceof Promise) {
+      result.catch(report("query", startedAt));
+    }
+    return result;
+  }) as typeof pool.query;
+
+  const connect = pool.connect.bind(pool) as (...args: unknown[]) => unknown;
+  pool.connect = ((...args: unknown[]) => {
+    const startedAt = Date.now();
+    const result = connect(...args);
+    if (result instanceof Promise) {
+      result.catch(report("connect", startedAt));
+    }
+    return result;
+  }) as typeof pool.connect;
+
+  return pool;
+}
 
 export function getDb(): DrizzleDb {
   return ensureDb();

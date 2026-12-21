@@ -1029,7 +1029,12 @@ function DashboardContent() {
     (async () => {
       try {
         const res = await authedFetch(`/api/instagram/status?userId=${encodeURIComponent(userId)}`);
-        if (!res.ok || cancelled) return;
+        if (cancelled) return;
+        if (!res.ok) {
+          console.warn('[instagram-status] dashboard request failed', { status: res.status });
+          setInstagramConnected(false);
+          return;
+        }
         const data = (await res.json()) as { connected?: boolean };
         if (cancelled) return;
         const connected = Boolean(data.connected);
@@ -1038,7 +1043,10 @@ function DashboardContent() {
         if (connected) localStorage.setItem(instagramStorageKey(userId), 'true');
         else localStorage.removeItem(instagramStorageKey(userId));
       } catch {
-        if (!cancelled) setInstagramConnected(false);
+        if (!cancelled) {
+          console.warn('[instagram-status] dashboard request failed', { reason: 'network_or_parse' });
+          setInstagramConnected(false);
+        }
       }
     })();
     return () => {

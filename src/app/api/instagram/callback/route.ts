@@ -4,6 +4,8 @@ import { db, resolvePostgresUrl } from '@/drizzle';
 import { instagramConnections } from '@/drizzle/schema/instagram';
 import { OAUTH_NONCE_COOKIE, resolveOAuthStateSecret, verifyOAuthState } from '@/lib/oauth/state';
 import { ensurePublicUserFromAuth } from '@/lib/users/ensurePublicUser';
+import { describeDbError } from '@/lib/db/describeDbError';
+import { instagramLinkTraceId, logInstagramLinkStage } from '@/lib/instagram/linkTrace';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -32,28 +34,6 @@ class InstagramOwnershipConflictError extends Error {
     super(`Instagram account ${igAccountId} is already linked to another user`);
     this.name = 'InstagramOwnershipConflictError';
   }
-}
-
-function extractApiErrorMessage(payload: unknown, fallback: string): string {
-  if (!payload || typeof payload !== 'object') return fallback;
-  const record = payload as Record<string, unknown>;
-  const nestedError =
-    record.error && typeof record.error === 'object' ? (record.error as Record<string, unknown>) : null;
-
-  const candidates = [
-    nestedError?.message,
-    record.error_message,
-    record.error_description,
-    record.message,
-  ];
-
-  for (const candidate of candidates) {
-    if (typeof candidate === 'string' && candidate.trim().length > 0) {
-      return candidate;
-    }
-  }
-
-  return fallback;
 }
 
 async function parseJsonOrNull(response: Response): Promise<unknown> {
@@ -105,7 +85,7 @@ function normalizeInstagramLoginToken(payload: unknown): {
 async function subscribeInstagramAccountToApp(input: {
   igAccountId: string;
   accessToken: string;
-}): Promise<{ ok: boolean; status?: number; error?: string }> {
+}): Promise<{ ok: boolean; status?: number }> {
   try {
     const url = new URL(
       `https://graph.instagram.com/v23.0/${encodeURIComponent(input.igAccountId)}/subscribed_apps`
@@ -113,22 +93,9 @@ async function subscribeInstagramAccountToApp(input: {
     url.searchParams.set('access_token', input.accessToken);
     url.searchParams.set('subscribed_fields', 'messages,comments');
     const response = await fetch(url.toString(), { method: 'POST' });
-
-    const bodyText = await response.text();
-    if (!response.ok) {
-      return {
-        ok: false,
-        status: response.status,
-        error: bodyText.slice(0, 1000),
-      };
-    }
-
-    return { ok: true };
-  } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-    };
+    return { ok: response.ok, status: response.status };
+  } catch {
+    return { ok: false };
   }
 }
 
@@ -177,7 +144,7 @@ async function upsertInstagramConnection(input: {
   accessToken?: string | null;
   expiresInSeconds?: number;
   provider: 'instagram_login';
-  userId?: string | null;
+  userId: string;
 }) {
   const tokenExpiresAt =
     typeof input.expiresInSeconds === 'number' ? new Date(Date.now() + input.expiresInSeconds * 1000) : null;
@@ -188,16 +155,14 @@ async function upsertInstagramConnection(input: {
     accessToken: input.accessToken || null,
     tokenExpiresAt,
     provider: input.provider,
-    userId: input.userId || null,
+    userId: input.userId,
     status: 'connected' as const,
     updatedAt: new Date(),
   };
 
   // Never silently move an existing connection to a different owner: only update rows that
   // are unowned or already belong to this user.
-  const ownershipAllows = input.userId
-    ? or(isNull(instagramConnections.userId), eq(instagramConnections.userId, input.userId))
-    : isNull(instagramConnections.userId);
+  const ownershipAllows = or(isNull(instagramConnections.userId), eq(instagramConnections.userId, input.userId));
 
   try {
     const upserted = await db
@@ -211,7 +176,7 @@ async function upsertInstagramConnection(input: {
           accessToken: input.accessToken || null,
           tokenExpiresAt,
           provider: input.provider,
-          userId: input.userId || null,
+          userId: input.userId,
           status: 'connected',
           updatedAt: new Date(),
         },
@@ -236,8 +201,6 @@ async function upsertInstagramConnection(input: {
 
     console.warn('Instagram connection upsert fallback triggered: missing ON CONFLICT constraint', {
       code: dbError?.code,
-      message: dbError?.message,
-      igAccountId: input.igAccountId,
     });
 
     const updated = await db
@@ -247,7 +210,7 @@ async function upsertInstagramConnection(input: {
         accessToken: input.accessToken || null,
         tokenExpiresAt,
         provider: input.provider,
-        userId: input.userId || null,
+        userId: input.userId,
         status: 'connected',
         updatedAt: new Date(),
       })
@@ -278,26 +241,11 @@ async function upsertInstagramConnection(input: {
   }
 }
 
-async function resolveValidConnectionUserId(userId: string | null | undefined): Promise<string | null> {
-  if (!userId) return null;
-
-  try {
-    const ensured = await ensurePublicUserFromAuth({ userId });
-    if (ensured) {
-      return userId;
-    }
-
-    console.warn('Instagram callback: could not ensure public.users row for state userId; storing null userId', {
-      userId,
-    });
-    return null;
-  } catch (error) {
-    console.warn('Instagram callback: failed to validate userId against public.users; storing null userId', {
-      userId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
+async function resolveValidConnectionUserId(userId: string): Promise<string> {
+  if (!userId) throw new Error('Instagram callback: missing authenticated user ID');
+  const ensured = await ensurePublicUserFromAuth({ userId });
+  if (!ensured) throw new Error('Instagram callback: authenticated user could not be linked to public.users');
+  return userId;
 }
 
 export async function GET(request: NextRequest) {
@@ -314,6 +262,8 @@ export async function GET(request: NextRequest) {
 }
 
 async function handleCallback(request: NextRequest): Promise<NextResponse> {
+  const startedAt = Date.now();
+  let traceId: string | null = null;
   try {
     const { searchParams } = new URL(request.url);
     const code = searchParams.get('code');
@@ -364,9 +314,26 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
         )
       );
     }
+    traceId = await instagramLinkTraceId(stateCheck.payload.nonce);
+    logInstagramLinkStage(traceId, 'state_valid', { elapsedMs: Date.now() - startedAt });
     const flow = stateCheck.payload.flow;
     const flowUserId = stateCheck.payload.userId;
-    const connectionUserId = await resolveValidConnectionUserId(flowUserId);
+    const ownerStartedAt = Date.now();
+    let connectionUserId: string;
+    try {
+      connectionUserId = await resolveValidConnectionUserId(flowUserId);
+      logInstagramLinkStage(traceId, 'owner_validated', { elapsedMs: Date.now() - ownerStartedAt });
+    } catch (error) {
+      logInstagramLinkStage(traceId, 'owner_validation_failed', { elapsedMs: Date.now() - ownerStartedAt });
+      console.error('Instagram callback: failed to validate connection owner', {
+        traceId,
+        errors: describeDbError(error),
+      });
+      return NextResponse.redirect(new URL(
+        '/dashboard?instagramConnected=false&instagramError=Could not verify account owner. Please try again.',
+        normalizedSiteUrl
+      ));
+    }
     const isInstagramLoginFlow = flow === 'instagram_login';
     let webhookSubscriptionFailed = false;
     let webhookSubscriptionError: string | null = null;
@@ -398,6 +365,7 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
       formBody.append('redirect_uri', redirectUri);
       formBody.append('code', code);
 
+      const tokenStartedAt = Date.now();
       const tokenResponse = await fetch('https://api.instagram.com/oauth/access_token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -407,33 +375,19 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
       const tokenPayload = await parseJsonOrNull(tokenResponse);
       const tokenData = (tokenPayload ?? {}) as InstagramLoginTokenResponse;
       const normalizedToken = normalizeInstagramLoginToken(tokenData);
-      console.log('Instagram token exchange response shape', {
+      logInstagramLinkStage(traceId, 'token_exchanged', {
         status: tokenResponse.status,
-        hasAccessToken: Boolean(normalizedToken.accessToken),
-        hasUserId: Boolean(normalizedToken.userId),
-        tokenType:
-          typeof (tokenData as Record<string, unknown>).token_type === 'string'
-            ? ((tokenData as Record<string, unknown>).token_type as string)
-            : null,
-        expiresIn:
-          typeof (tokenData as Record<string, unknown>).expires_in === 'number'
-            ? ((tokenData as Record<string, unknown>).expires_in as number)
-            : null,
-        responseKeys:
-          tokenPayload && typeof tokenPayload === 'object'
-            ? Object.keys(tokenPayload as Record<string, unknown>).slice(0, 20)
-            : [],
+        ok: tokenResponse.ok && Boolean(normalizedToken.accessToken),
+        elapsedMs: Date.now() - tokenStartedAt,
       });
       if (!tokenResponse.ok || !normalizedToken.accessToken) {
-        const apiError = extractApiErrorMessage(tokenPayload, 'Instagram token exchange failed');
         console.error('Instagram token exchange failed', {
+          traceId,
           status: tokenResponse.status,
-          apiError,
-          responseShape: tokenPayload,
         });
         return NextResponse.redirect(
           new URL(
-            `/dashboard?instagramConnected=false&instagramError=${encodeURIComponent(apiError)}`,
+            '/dashboard?instagramConnected=false&instagramError=Instagram token exchange failed. Please try again.',
             normalizedSiteUrl
           )
         );
@@ -446,6 +400,7 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
       const igAccountId = accountLookup.igAccountId;
       if (!igAccountId) {
         console.error('Instagram callback failed: could not read the Instagram professional account ID', {
+          traceId,
           reason: accountLookup.reason ?? 'unknown',
           status: accountLookup.status ?? null,
           apiErrorCode: accountLookup.apiErrorCode ?? null,
@@ -458,6 +413,8 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
         );
       }
 
+      logInstagramLinkStage(traceId, 'token_user_id_present');
+      const saveStartedAt = Date.now();
       try {
         await upsertInstagramConnection({
           igAccountId,
@@ -466,11 +423,12 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
           provider: 'instagram_login',
           userId: connectionUserId,
         });
+        logInstagramLinkStage(traceId, 'connection_saved', { elapsedMs: Date.now() - saveStartedAt });
       } catch (error) {
         if (error instanceof InstagramOwnershipConflictError) {
           console.error('Instagram connection refused: account already linked to another user', {
-            igAccountId,
-            userId: flowUserId,
+            traceId,
+            elapsedMs: Date.now() - saveStartedAt,
           });
           return NextResponse.redirect(
             new URL(
@@ -479,17 +437,10 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
             )
           );
         }
-        const err = error instanceof Error ? error : new Error(String(error));
-        const dbError = error as { code?: string; detail?: string };
         console.error('Instagram connection failed: Database write failed while linking Instagram account', {
-          flow: 'instagram_login',
-          igAccountId,
-          userId: flowUserId,
-          resolvedUserId: connectionUserId,
-          error: err.message,
-          code: dbError?.code,
-          detail: dbError?.detail,
-          stack: err.stack,
+          traceId,
+          elapsedMs: Date.now() - saveStartedAt,
+          errors: describeDbError(error),
         });
         return NextResponse.redirect(
           new URL(
@@ -499,25 +450,19 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
         );
       }
 
+      const subscriptionStartedAt = Date.now();
       const subscriptionResult = await subscribeInstagramAccountToApp({
         igAccountId,
         accessToken: tokenToStore,
       });
-
+      logInstagramLinkStage(traceId, 'webhook_subscription_result', {
+        status: subscriptionResult.status,
+        ok: subscriptionResult.ok,
+        elapsedMs: Date.now() - subscriptionStartedAt,
+      });
       if (!subscriptionResult.ok) {
         webhookSubscriptionFailed = true;
-        webhookSubscriptionError = `status=${subscriptionResult.status ?? 'n/a'} error=${
-          subscriptionResult.error || 'unknown'
-        }`.slice(0, 500);
-        console.error('Instagram webhook subscription failed (instagram login flow)', {
-          igAccountId,
-          status: subscriptionResult.status || null,
-          error: subscriptionResult.error || 'unknown',
-        });
-      } else {
-        console.log('Instagram webhook subscription succeeded (instagram login flow)', {
-          igAccountId,
-        });
+        webhookSubscriptionError = `status=${subscriptionResult.status ?? 'n/a'}`;
       }
     } else {
       return NextResponse.redirect(
@@ -533,9 +478,13 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
       dashboardUrl.searchParams.set('instagramWebhookSubscribed', 'false');
       dashboardUrl.searchParams.set(
         'instagramWebhookError',
-        webhookSubscriptionError || 'status=n/a error=Unknown webhook subscription failure'
+        webhookSubscriptionError || 'status=n/a'
       );
     }
+    logInstagramLinkStage(traceId, 'callback_complete', {
+      ok: true,
+      elapsedMs: Date.now() - startedAt,
+    });
     return NextResponse.redirect(dashboardUrl);
   } catch (error) {
     const normalizedSiteUrl = (() => {
@@ -547,8 +496,9 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
     })();
     const err = error instanceof Error ? error : new Error(String(error));
     console.error('Instagram callback unexpected error:', {
-      message: err.message,
-      stack: err.stack,
+      traceId,
+      elapsedMs: Date.now() - startedAt,
+      errors: describeDbError(err),
     });
     return NextResponse.redirect(
       new URL('/dashboard?instagramConnected=false&instagramError=Unexpected callback error', normalizedSiteUrl)

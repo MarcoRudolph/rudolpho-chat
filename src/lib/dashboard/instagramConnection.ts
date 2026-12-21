@@ -16,14 +16,14 @@ export function resolveInstagramConnection(input: {
 } {
   const removeLegacy = input.legacy !== null;
   if (input.param === 'true') {
-    return { connected: true, store: 'true', consumeParams: true, removeLegacy };
+    return { connected: false, store: 'true', consumeParams: true, removeLegacy };
   }
   if (input.param === 'false') {
     return { connected: false, store: 'remove', consumeParams: true, removeLegacy };
   }
   const adoptLegacy = input.stored === null && input.legacy === 'true';
   return {
-    connected: input.stored === 'true' || adoptLegacy,
+    connected: false,
     store: adoptLegacy ? 'true' : 'keep',
     consumeParams: false,
     removeLegacy,

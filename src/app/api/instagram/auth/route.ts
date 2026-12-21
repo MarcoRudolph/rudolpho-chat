@@ -7,6 +7,7 @@ import {
   signOAuthState,
 } from '@/lib/oauth/state';
 import { requireAuthenticatedUser, validateRequestedUserId } from '@/lib/security/requestAuth';
+import { instagramLinkTraceId, logInstagramLinkStage } from '@/lib/instagram/linkTrace';
 
 export const runtime = 'nodejs';
 
@@ -64,5 +65,6 @@ export async function GET(request: NextRequest) {
     maxAge: OAUTH_STATE_TTL_SECONDS,
   });
 
+  logInstagramLinkStage(await instagramLinkTraceId(nonce), 'oauth_started');
   return response;
 }

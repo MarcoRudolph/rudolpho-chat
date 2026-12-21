@@ -12,10 +12,10 @@ test('storage key is per user', () => {
   assert.equal(LEGACY_INSTAGRAM_KEY, 'instagramConnected');
 });
 
-test('param true', () => {
+test('OAuth success is only a hint until the server confirms the connection', () => {
   assert.deepEqual(
     resolveInstagramConnection({ param: 'true', stored: null, legacy: null }),
-    { connected: true, store: 'true', consumeParams: true, removeLegacy: false },
+    { connected: false, store: 'true', consumeParams: true, removeLegacy: false },
   );
 });
 
@@ -26,17 +26,17 @@ test('param false removes stored', () => {
   );
 });
 
-test('no param, stored true keeps', () => {
+test('a stored hint cannot mark the dashboard connected without a server response', () => {
   assert.deepEqual(
     resolveInstagramConnection({ param: null, stored: 'true', legacy: null }),
-    { connected: true, store: 'keep', consumeParams: false, removeLegacy: false },
+    { connected: false, store: 'keep', consumeParams: false, removeLegacy: false },
   );
 });
 
 test('legacy adopted when nothing stored', () => {
   assert.deepEqual(
     resolveInstagramConnection({ param: null, stored: null, legacy: 'true' }),
-    { connected: true, store: 'true', consumeParams: false, removeLegacy: true },
+    { connected: false, store: 'true', consumeParams: false, removeLegacy: true },
   );
 });
 
