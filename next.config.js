@@ -18,10 +18,12 @@ const nextConfig = {
     return config;
   },
   
+  // Next 15: instrumentation.ts is picked up without a flag, and
+  // outputFileTracingRoot is a top-level option.
+  outputFileTracingRoot: process.cwd(),
+
   experimental: {
     optimizePackageImports: ['lucide-react', '@radix-ui/react-dialog'],
-    outputFileTracingRoot: process.cwd(),
-    instrumentationHook: true,
   },
   
   compress: true,
@@ -30,8 +32,6 @@ const nextConfig = {
   
   // Keep standalone output for container-style Node deployments.
   output: 'standalone',
-  
-  swcMinify: true,
 };
 
 module.exports = nextConfig;
