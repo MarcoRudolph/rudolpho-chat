@@ -6,6 +6,12 @@ compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
 # keep_vars: preserve Variables & Secrets from dashboard across deploys
 keep_vars = true
 
+# Postgres goes through Hyperdrive -> Workers VPC -> tunnel. The server's public port loses connections
+# from some Cloudflare addresses (RC_DM_PIPELINE spec 2.2). Query caching is off on this config: keep it off.
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "0d61e20231e84ed89637ecd3485db808"
+
 [assets]
 directory = ".open-next/assets"
 binding = "ASSETS"
