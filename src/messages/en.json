@@ -180,6 +180,14 @@
       "subtitle": "Custom instructions to guide the AI's behavior and responses in conversations.",
       "placeholder": "Enter a custom system prompt to guide the AI's behavior and responses..."
     },
+    "skills": {
+      "title": "Skills",
+      "subtitle": "Choose the skills your AI-Chatbot uses to write its replies.",
+      "paidOnly": "Only paid plans",
+      "humanize": { "name": "Humanize", "description": "Writes like a real person: natural wording, no typical AI phrases." },
+      "conversationContext": { "name": "Conversation context", "description": "Uses the chat history of the last 14 days, so replies stay consistent." },
+      "knowledgeAnswer": { "name": "Knowledge answer", "description": "Answers from the persona description: character traits, experiences and interests shape every reply." }
+    },
     "downloadDocumentation": {
       "title": "Download Complete Documentation",
       "germanVersion": "German Version",

@@ -180,6 +180,14 @@
       "subtitle": "Benutzerdefinierte Anweisungen zur Steuerung des Verhaltens und der Antworten der KI in Gesprächen.",
       "placeholder": "Geben Sie einen benutzerdefinierten System-Prompt ein, um das Verhalten und die Antworten der KI zu steuern..."
     },
+    "skills": {
+      "title": "Skills",
+      "subtitle": "Wählen Sie die Skills, mit denen Ihr AI-Chatbot seine Antworten schreibt.",
+      "paidOnly": "Nur in bezahlten Plänen",
+      "humanize": { "name": "Humanize", "description": "Schreibt wie ein echter Mensch: natürliche Wortwahl, keine typischen KI-Floskeln." },
+      "conversationContext": { "name": "Gesprächskontext", "description": "Nutzt den Chatverlauf der letzten 14 Tage, damit die Antworten stimmig bleiben." },
+      "knowledgeAnswer": { "name": "Wissensantwort", "description": "Antwortet auf Basis der Persona-Beschreibung: Charakterzüge, Erfahrungen und Interessen prägen jede Antwort." }
+    },
     "downloadDocumentation": {
       "title": "Vollständige Dokumentation herunterladen",
       "germanVersion": "Deutsche Version",

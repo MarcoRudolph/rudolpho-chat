@@ -162,6 +162,14 @@
       "subtitle": "Instruções personalizadas para guiar o comportamento e as respostas da IA nas conversas.",
       "placeholder": "Introduz um prompt do sistema personalizado para guiar o comportamento e as respostas da IA..."
     },
+    "skills": {
+      "title": "Competências",
+      "subtitle": "Escolha as competências que a sua persona usa para escrever as respostas.",
+      "paidOnly": "Apenas em planos pagos",
+      "humanize": { "name": "Humanizar", "description": "Escreve como uma pessoa real: linguagem natural, sem frases típicas de IA." },
+      "conversationContext": { "name": "Contexto da conversa", "description": "Usa o histórico do chat dos últimos 14 dias para que as respostas se mantenham coerentes." },
+      "knowledgeAnswer": { "name": "Resposta baseada no perfil", "description": "Responde a partir da descrição da persona: traços de carácter, experiências e interesses moldam cada resposta." }
+    },
     "downloadDocumentation": {
       "title": "Descarregar documentação completa",
       "germanVersion": "Versão alemã",

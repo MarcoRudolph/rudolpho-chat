@@ -162,6 +162,14 @@
       "subtitle": "Instructions personnalisées pour guider le comportement et les réponses de l'IA dans les conversations.",
       "placeholder": "Entrez une invite système personnalisée pour guider le comportement et les réponses de l'IA..."
     },
+    "skills": {
+      "title": "Compétences",
+      "subtitle": "Choisissez les compétences que votre persona utilise pour rédiger ses réponses.",
+      "paidOnly": "Réservé aux forfaits payants",
+      "humanize": { "name": "Humaniser", "description": "Écrit comme une vraie personne : formulation naturelle, sans tournures typiques d'IA." },
+      "conversationContext": { "name": "Contexte de la conversation", "description": "Utilise l'historique des 14 derniers jours pour que les réponses restent cohérentes." },
+      "knowledgeAnswer": { "name": "Réponse fondée sur le profil", "description": "Répond à partir de la description de la persona : traits de caractère, expériences et centres d'intérêt façonnent chaque réponse." }
+    },
     "downloadDocumentation": {
       "title": "Télécharger la documentation complète",
       "germanVersion": "Version allemande",

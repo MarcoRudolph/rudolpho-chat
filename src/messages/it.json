@@ -162,6 +162,14 @@
       "subtitle": "Istruzioni personalizzate per guidare il comportamento e le risposte dell'IA nelle conversazioni.",
       "placeholder": "Inserisci un prompt di sistema personalizzato per guidare il comportamento e le risposte dell'IA..."
     },
+    "skills": {
+      "title": "Abilità",
+      "subtitle": "Scegli le abilità che la tua persona usa per scrivere le risposte.",
+      "paidOnly": "Solo per i piani a pagamento",
+      "humanize": { "name": "Umanizza", "description": "Scrive come una persona reale: linguaggio naturale, senza frasi tipiche dell'IA." },
+      "conversationContext": { "name": "Contesto della conversazione", "description": "Usa la cronologia della chat degli ultimi 14 giorni, così le risposte restano coerenti." },
+      "knowledgeAnswer": { "name": "Risposta basata sul profilo", "description": "Risponde in base alla descrizione della persona: tratti caratteriali, esperienze e interessi plasmano ogni risposta." }
+    },
     "downloadDocumentation": {
       "title": "Scarica documentazione completa",
       "germanVersion": "Versione tedesca",
