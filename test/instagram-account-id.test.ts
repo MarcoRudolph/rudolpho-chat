@@ -11,10 +11,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
-import { inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { db } from '../src/drizzle';
 import { instagramConnections } from '../src/drizzle/schema/instagram';
+import { users } from '../src/drizzle/schema/users';
 import { GET } from '../src/app/api/instagram/callback/route';
 import { OAUTH_NONCE_COOKIE, generateOAuthNonce, signOAuthState } from '../src/lib/oauth/state';
 import { assertDisposableDatabase } from '../src/lib/testing/disposableDb';
@@ -26,6 +27,14 @@ const skip =
 
 test('instagram account id', { skip }, async (t) => {
   await assertDisposableDatabase();
+
+  // The callback checks the owner in Supabase's auth.users, which `drizzle-kit push` does not create.
+  await db.execute(sql`create schema if not exists auth`);
+  await db.execute(
+    sql`create table if not exists auth.users (id uuid primary key, email text, created_at timestamptz default now())`
+  );
+  const ownerId = randomUUID();
+  await db.execute(sql`insert into auth.users (id, email) values (${ownerId}, ${ownerId + '@test.local'})`);
 
   const previous = {
     state: process.env.OAUTH_STATE_SECRET,
@@ -56,6 +65,8 @@ test('instagram account id', { skip }, async (t) => {
     }
     globalThis.fetch = originalFetch;
     await db.delete(instagramConnections).where(inArray(instagramConnections.igAccountId, watched));
+    await db.delete(users).where(eq(users.id, ownerId));
+    await db.execute(sql`delete from auth.users where id = ${ownerId}`);
   });
 
   async function link(stub: {
@@ -64,7 +75,7 @@ test('instagram account id', { skip }, async (t) => {
     me: (requestUrl: string) => Response;
   }): Promise<{ location: URL; calls: string[]; logs: string[] }> {
     const nonce = generateOAuthNonce();
-    const state = await signOAuthState({ flow: 'instagram_login', userId: randomUUID(), nonce }, 'test-state-secret');
+    const state = await signOAuthState({ flow: 'instagram_login', userId: ownerId, nonce }, 'test-state-secret');
     const calls: string[] = [];
     const logs: string[] = [];
 
