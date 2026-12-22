@@ -5,6 +5,7 @@ import { instagramConnections } from '@/drizzle/schema/instagram';
 import { OAUTH_NONCE_COOKIE, resolveOAuthStateSecret, verifyOAuthState } from '@/lib/oauth/state';
 import { ensurePublicUserFromAuth } from '@/lib/users/ensurePublicUser';
 import { describeDbError } from '@/lib/db/describeDbError';
+import { exchangeForLongLivedToken } from '@/lib/instagram/accessToken';
 import { instagramLinkTraceId, logInstagramLinkStage } from '@/lib/instagram/linkTrace';
 
 export const runtime = 'nodejs';
@@ -49,7 +50,6 @@ async function parseJsonOrNull(response: Response): Promise<unknown> {
 function normalizeInstagramLoginToken(payload: unknown): {
   accessToken: string | null;
   userId: string | null;
-  expiresIn?: number;
 } {
   if (!payload || typeof payload !== 'object') {
     return { accessToken: null, userId: null };
@@ -59,9 +59,8 @@ function normalizeInstagramLoginToken(payload: unknown): {
   const rootAccessToken = typeof record.access_token === 'string' ? record.access_token : null;
   const rootUserId =
     typeof record.user_id === 'string' || typeof record.user_id === 'number' ? String(record.user_id) : null;
-  const rootExpiresIn = typeof record.expires_in === 'number' ? record.expires_in : undefined;
   if (rootAccessToken) {
-    return { accessToken: rootAccessToken, userId: rootUserId, expiresIn: rootExpiresIn };
+    return { accessToken: rootAccessToken, userId: rootUserId };
   }
 
   const data = Array.isArray(record.data) ? (record.data as Array<Record<string, unknown>>) : [];
@@ -73,12 +72,10 @@ function normalizeInstagramLoginToken(payload: unknown): {
   const dataAccessToken = typeof first.access_token === 'string' ? first.access_token : null;
   const dataUserId =
     typeof first.user_id === 'string' || typeof first.user_id === 'number' ? String(first.user_id) : null;
-  const dataExpiresIn = typeof first.expires_in === 'number' ? first.expires_in : undefined;
 
   return {
     accessToken: dataAccessToken,
     userId: dataUserId,
-    expiresIn: dataExpiresIn,
   };
 }
 
@@ -393,8 +390,24 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
         );
       }
 
-      const tokenToStore = normalizedToken.accessToken;
-      const tokenExpiresIn = normalizedToken.expiresIn;
+      // The login token lives about one hour. Without the long-lived one the account would go
+      // silent within that hour, so a failed exchange fails the link.
+      const longLived = await exchangeForLongLivedToken(normalizedToken.accessToken, clientSecret);
+      if (!longLived.ok) {
+        console.error('Instagram long-lived token exchange failed', {
+          traceId,
+          status: longLived.status ?? null,
+          apiErrorCode: longLived.apiErrorCode ?? null,
+        });
+        return NextResponse.redirect(
+          new URL(
+            '/dashboard?instagramConnected=false&instagramError=Could not get a long-lived Instagram token. Please try again.',
+            normalizedSiteUrl
+          )
+        );
+      }
+      const tokenToStore = longLived.accessToken;
+      const tokenExpiresIn = longLived.expiresInSeconds;
 
       const accountLookup = await fetchInstagramAccountId(tokenToStore);
       const igAccountId = accountLookup.igAccountId;
