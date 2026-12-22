@@ -5,10 +5,21 @@ import { calculateMessageCostMicros } from '@/lib/billing/openaiCost';
 import {
   clampPersonaReplyText,
   maxCompletionTokensForPersonaReply,
+  type BillingPlan,
 } from '@/lib/billing/plans';
 import { type ProductLink } from '@/lib/instagram/productLinkDecision';
 import { buildChatCompletionParams, getOpenAiChatModel } from './openaiModel';
-import { buildSkillInstructions, normalizePersonaSkills, readStoredSkills, type PersonaSkills } from './personaSkills';
+import {
+  BASELINE_HISTORY_MESSAGES,
+  CONVERSATION_CONTEXT_MAX_MESSAGES,
+  buildChatHistory,
+  buildSkillInstructions,
+  normalizePersonaSkills,
+  readStoredSkills,
+  resolveActiveSkills,
+  type HistoryRow,
+  type PersonaSkills,
+} from './personaSkills';
 
 export type PersonaRecord = {
   id: number;
@@ -253,4 +264,35 @@ export async function generateAiReply(
     totalTokens: Math.max(0, totalTokens),
     apiCostMicros,
   };
+}
+
+export type ReplyInputs = {
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  systemPrompt: string;
+};
+
+/**
+ * The only place that turns plan and stored skills into history limit, history and prompt
+ * (spec 5.6). Both pipelines call it, so the gate cannot be wired differently per platform.
+ */
+export async function prepareReplyInputs(input: {
+  persona: NormalizedPersona;
+  plan: BillingPlan;
+  surface: PersonaReplySurface;
+  promoInstruction: string;
+  currentMessageId: string;
+  now: Date;
+  loadNewestRows: (limit: number) => Promise<HistoryRow[]>;
+}): Promise<ReplyInputs> {
+  const activeSkills = resolveActiveSkills(input.persona.skills, input.plan);
+  const rows = await input.loadNewestRows(
+    activeSkills.conversationContext ? CONVERSATION_CONTEXT_MAX_MESSAGES : BASELINE_HISTORY_MESSAGES
+  );
+  const history = buildChatHistory(rows, {
+    excludeMessageId: input.currentMessageId,
+    conversationContext: activeSkills.conversationContext,
+    now: input.now,
+  });
+  const systemPrompt = buildSystemPrompt(input.persona, input.promoInstruction, input.surface, activeSkills);
+  return { history, systemPrompt };
 }
