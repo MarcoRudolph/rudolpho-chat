@@ -33,3 +33,37 @@ export function resolveActiveSkills(stored: PersonaSkills, plan: BillingPlan): P
   }
   return stored;
 }
+
+/** Location rule (spec 5.2): skills are read next to `personality`. Returns the raw stored value. */
+export function readStoredSkills(data: unknown): unknown {
+  if (typeof data !== 'object' || data === null) {
+    return undefined;
+  }
+  const payload = data as Record<string, unknown>;
+  // A legacy nested row keeps `personality` in `data.data`. Its `skills` are read there, and a
+  // top-level `skills` next to it is ignored: no fallback to the top level.
+  if (payload.data && typeof payload.data === 'object') {
+    return (payload.data as Record<string, unknown>).skills;
+  }
+  return payload.skills;
+}
+
+/** Edit rule (spec 5.9): an edit that carries no `skills` keeps the stored choice. */
+export function keepStoredSkills(incoming: Record<string, unknown>, stored: unknown): Record<string, unknown> {
+  if (Object.prototype.hasOwnProperty.call(incoming, 'skills')) {
+    return incoming;
+  }
+  const storedSkills = readStoredSkills(stored);
+  if (storedSkills === undefined) {
+    return incoming;
+  }
+  return { ...incoming, skills: storedSkills };
+}
+
+/** Save rule (spec 5.7): skills leave the form's personality and are sent next to it. */
+export function splitPersonaSkills<T extends { skills?: unknown }>(
+  personality: T
+): { personality: Omit<T, 'skills'>; skills: PersonaSkills } {
+  const { skills, ...rest } = personality;
+  return { personality: rest, skills: normalizePersonaSkills(skills) };
+}
