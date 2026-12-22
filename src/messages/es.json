@@ -191,6 +191,10 @@
     },
     "createPersonaCta": "Crea tu primera persona",
     "noLivePersonaHint": "Todavía no hay ninguna persona activa. Selecciona una persona y actívala para que empiece a responder mensajes.",
+    "aiTransparencyLabel": "Transparencia de IA",
+    "aiTransparencyTooltip": "Activo: la persona se presenta como asistente de IA.",
+    "aiTransparencyOffHint": "La cuenta debería identificarse claramente como asistida por IA para cumplir los requisitos de transparencia aplicables del art. 50 del Reglamento de IA de la UE (AI Act).",
+    "aiTransparencyInfoButton": "Mostrar nota sobre la identificación de IA",
     "personaNotLiveYet": "«{name}» está guardada pero aún no está activa. Actívala para que empiece a responder mensajes.",
     "activateNow": "Activar ahora",
     "a11y": {

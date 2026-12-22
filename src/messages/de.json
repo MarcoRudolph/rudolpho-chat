@@ -210,6 +210,10 @@
     "telegramResendCode": "Code erneut senden",
     "createPersonaCta": "Erste Persona erstellen",
     "noLivePersonaHint": "Noch ist keine Persona live. Wähle eine Persona aus und schalte sie aktiv, damit sie Nachrichten beantwortet.",
+    "aiTransparencyLabel": "KI-Transparenz",
+    "aiTransparencyTooltip": "Aktiv: Die Persona gibt sich als KI-Assistentin aus.",
+    "aiTransparencyOffHint": "Der Account sollte eindeutig als KI-gestützt gekennzeichnet werden, um den einschlägigen Transparenzanforderungen gemäß Art. 50 der EU-KI-Verordnung (AI Act) Rechnung zu tragen.",
+    "aiTransparencyInfoButton": "Hinweis zur KI-Kennzeichnung anzeigen",
     "personaNotLiveYet": "„{name}“ ist gespeichert, aber noch nicht live. Aktiviere sie, damit sie Nachrichten beantwortet.",
     "activateNow": "Jetzt aktivieren",
     "a11y": {

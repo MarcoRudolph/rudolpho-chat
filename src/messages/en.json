@@ -210,6 +210,10 @@
     "telegramResendCode": "Resend code",
     "createPersonaCta": "Create your first persona",
     "noLivePersonaHint": "No persona is live yet. Select a persona and switch it to active so it starts answering messages.",
+    "aiTransparencyLabel": "AI transparency",
+    "aiTransparencyTooltip": "Active: the persona presents itself as an AI assistant.",
+    "aiTransparencyOffHint": "The account should be clearly labelled as AI-assisted in order to meet the applicable transparency requirements of Art. 50 of the EU AI Act.",
+    "aiTransparencyInfoButton": "Show note on AI labelling",
     "personaNotLiveYet": "\"{name}\" is saved but not live yet. Activate it to start answering messages.",
     "activateNow": "Activate now",
     "a11y": {

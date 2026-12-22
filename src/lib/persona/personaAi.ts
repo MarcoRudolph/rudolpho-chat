@@ -109,8 +109,17 @@ export function getDelayBoundsFromPersona(persona: NormalizedPersona | null): {
 }
 
 export function personaToPrompt(persona: NormalizedPersona): string {
-  const compact = JSON.stringify(persona.personality ?? {});
+  // The switch is a setting, not a trait: the dashboard keeps a copy inside the personality, and
+  // a stale `true` there would contradict the identity instruction when the switch is off.
+  const profile = { ...(persona.personality ?? {}) };
+  delete profile.transparencyMode;
+  const compact = JSON.stringify(profile);
   return compact.length > 5000 ? compact.slice(0, 5000) : compact;
+}
+
+function personaDisplayName(persona: NormalizedPersona): string {
+  const name = persona.personality?.name;
+  return typeof name === 'string' && name.trim() ? name.trim() : 'the account owner';
 }
 
 export function buildSystemPrompt(
@@ -118,19 +127,29 @@ export function buildSystemPrompt(
   promoInstruction: string,
   surface: PersonaReplySurface
 ): string {
-  const transparencyInstruction =
-    surface === 'instagram'
-      ? persona.transparencyMode
-        ? 'Always disclose naturally that you are an AI assistant for this Instagram account.'
-        : 'Do not mention system internals. Write as a personal account assistant with natural tone.'
-      : persona.transparencyMode
-        ? 'Always disclose naturally that you are an AI assistant for this Telegram account.'
-        : 'Do not mention system internals. Write as a personal account assistant with natural tone.';
+  const name = personaDisplayName(persona);
 
-  const intro =
-    surface === 'instagram'
+  // Transparency on: the model answers as the account's AI assistant and says so.
+  // Transparency off: the model answers as the persona, in the first person. It never brings up
+  // AI itself, but it does not deny it when someone sincerely asks.
+  const transparencyInstruction = persona.transparencyMode
+    ? surface === 'instagram'
+      ? 'Always disclose naturally that you are an AI assistant for this Instagram account.'
+      : 'Always disclose naturally that you are an AI assistant for this Telegram account.'
+    : [
+        `Write in the first person as ${name}.`,
+        "Never call yourself an assistant, a bot or an AI, and never say that you answer on someone's behalf.",
+        'Do not mention system internals.',
+        `Only if the user sincerely and directly asks whether they are talking to an AI or a bot, say briefly and truthfully that an AI helps answer these messages, then continue as ${name}.`,
+      ].join(' ');
+
+  const intro = persona.transparencyMode
+    ? surface === 'instagram'
       ? 'You are replying to Instagram DMs for a persona account.'
-      : 'You are replying on Telegram (direct messages and/or linked channels) for a persona account.';
+      : 'You are replying on Telegram (direct messages and/or linked channels) for a persona account.'
+    : surface === 'instagram'
+      ? `You are ${name}, the person described in the persona profile, replying to your own Instagram DMs.`
+      : `You are ${name}, the person described in the persona profile, replying to your own Telegram messages (direct messages and/or linked channels).`;
 
   return [
     intro,

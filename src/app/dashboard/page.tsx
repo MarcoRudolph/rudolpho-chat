@@ -15,6 +15,7 @@ import Footer from '@/components/Footer';
 import { TelegramIntegrationPanel } from '@/components/dashboard/TelegramIntegrationPanel';
 import { DashboardSideMenu } from '@/components/dashboard/DashboardSideMenu';
 import { authedFetch } from '@/lib/auth/authedFetch';
+import { AiTransparencySwitch } from '@/components/dashboard/AiTransparencySwitch';
 import { parseDashboardView, withDashboardView, type DashboardView } from '@/lib/dashboard/dashboardView';
 import { startTelegramStatusLoad, type TelegramStatus } from '@/lib/dashboard/telegramStatus';
 import {
@@ -153,6 +154,7 @@ function DashboardContent() {
   const [simulatingWebhook, setSimulatingWebhook] = useState(false);
   const [personas, setPersonas] = useState<{id: string, name: string, active?: boolean, transparencyMode?: boolean}[]>([]);
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>('');
+  const [transparencySaving, setTransparencySaving] = useState(false);
   const [personaMessageCount, setPersonaMessageCount] = useState<number | null>(null);
   const [personaMessageCountLoading, setPersonaMessageCountLoading] = useState(false);
   const [loadingAI, setLoadingAI] = useState(false);
@@ -390,6 +392,45 @@ function DashboardContent() {
     } catch (err) {
       console.error('Error setting active persona:', err);
       alert('Fehler beim Aktivieren/Deaktivieren der Persona.');
+    }
+  };
+
+  // AI transparency: on = the persona presents itself as an AI assistant, off = it answers as
+  // the persona itself (see buildSystemPrompt). A missing value counts as on.
+  const handleToggleTransparency = async (id: string) => {
+    if (transparencySaving) return;
+    const currentPersona = personas.find(p => String(p.id) === String(id));
+    if (!currentPersona) {
+      console.error('Persona not found for transparency toggle');
+      return;
+    }
+    const next = !(currentPersona.transparencyMode ?? true);
+
+    setTransparencySaving(true);
+    try {
+      const res = await authedFetch('/api/toggle-transparency-mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ personaId: id, transparencyMode: next }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP error! status: ${res.status}`);
+      }
+
+      setPersonas(prevPersonas =>
+        prevPersonas.map(p => (String(p.id) === String(id) ? { ...p, transparencyMode: next } : p))
+      );
+      // The form holds its own copy and sends it with every persona save (e.g. the delay fields
+      // save on blur). Keep it in step, or the next save would write the old value back.
+      if (loadedPersonaIdRef.current === String(id)) {
+        setPersonality(prev => ({ ...prev, transparencyMode: next }));
+        setLastLoadedPersona(prev => ({ ...prev, transparencyMode: next }));
+      }
+    } catch (err) {
+      console.error('Error toggling transparency mode:', err);
+      alert(t('dashboard.saveError'));
+    } finally {
+      setTransparencySaving(false);
     }
   };
 
@@ -2747,7 +2788,7 @@ function DashboardContent() {
                   return null;
                 })()}
                 
-                <div className="flex items-center gap-4">
+                <div className="flex flex-wrap items-start gap-4">
                 <label htmlFor="persona-select" className="sr-only">{t('dashboard.a11y.selectPersona')}</label>
                 <select
                   id="persona-select"
@@ -2768,10 +2809,11 @@ function DashboardContent() {
                   const selected = personas.find(p => p.id === selectedPersonaId || p.id === String(selectedPersonaId) || String(p.id) === selectedPersonaId);
                   
                   if (selected) {
+                    const transparencyOn = selected.transparencyMode ?? true;
                     return (
-                      <div className="flex items-center gap-4">
-                        <div className="flex items-center gap-2">
-                          <span 
+                      <div className="flex flex-wrap items-start gap-4">
+                        <div className="flex min-h-10 items-center gap-2">
+                          <span
                             id="persona-active-label"
                             className="text-sm font-medium text-gray-400"
                             style={{
@@ -2796,6 +2838,17 @@ function DashboardContent() {
                             />
                           </button>
                         </div>
+                        {/* AI transparency switch; keyed so its note closes when another persona is selected. */}
+                        <AiTransparencySwitch
+                          key={selected.id}
+                          on={transparencyOn}
+                          saving={transparencySaving}
+                          onToggle={() => handleToggleTransparency(selected.id)}
+                          label={t('dashboard.aiTransparencyLabel')}
+                          tooltip={t('dashboard.aiTransparencyTooltip')}
+                          offHint={t('dashboard.aiTransparencyOffHint')}
+                          infoButtonLabel={t('dashboard.aiTransparencyInfoButton')}
+                        />
                         {/* Review #22: announce live-state changes to screen readers. */}
                         <span className="sr-only" role="status" aria-live="polite">
                           {selected.active
