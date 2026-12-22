@@ -133,7 +133,8 @@ test('review #7-#15 concurrency', { skip }, async (t) => {
 
   await t.test('#8 claims are exclusive, leases expire, finishes are fenced', async () => {
     const mid = `m_${randomUUID()}`;
-    await enqueueInstagramDm(event(mid), state);
+    // Due in the past: the claim compares with the database's clock, which may be behind this one.
+    await enqueueInstagramDm(event(mid), state, new Date(Date.now() - 1000));
     const [job] = await db.select().from(instagramDmPending).where(eq(instagramDmPending.platformMessageId, mid));
     assert.ok(job);
 
