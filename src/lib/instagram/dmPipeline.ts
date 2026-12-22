@@ -19,6 +19,7 @@ import {
   getDelayBoundsFromPersona,
 } from '@/lib/persona/personaAi';
 import { getUserPlan } from '@/lib/subscription';
+import { isInstagramConnectionUsable } from './connectionStatus';
 import { decideProductLink } from './productLinkDecision';
 
 type MessageKind = 'dm' | 'comment';
@@ -47,7 +48,9 @@ export type ThreadState = {
 type ConnectionRecord = {
   igAccountId: string;
   userId: string | null;
+  status: string;
   accessToken: string | null;
+  tokenExpiresAt: Date | null;
 };
 
 type DmOrchestrationInput = {
@@ -109,7 +112,9 @@ async function getConnectionByAccountId(igAccountId: string): Promise<Connection
     .select({
       igAccountId: instagramConnections.igAccountId,
       userId: instagramConnections.userId,
+      status: instagramConnections.status,
       accessToken: instagramConnections.accessToken,
+      tokenExpiresAt: instagramConnections.tokenExpiresAt,
     })
     .from(instagramConnections)
     .where(eq(instagramConnections.igAccountId, igAccountId))
@@ -518,8 +523,8 @@ export async function processIncomingDm(input: DmOrchestrationInput): Promise<vo
   }
 
   const connection = await getConnectionByAccountId(inboundMessage.igAccountId);
-  const accessToken = connection?.accessToken || process.env.INSTAGRAM_ACCESS_TOKEN || null;
-  if (!connection || !connection.userId || !accessToken) {
+  const accessToken = connection?.accessToken;
+  if (!connection?.userId || !accessToken || !isInstagramConnectionUsable(connection, new Date())) {
     await insertPromoAudit({
       igAccountId: inboundMessage.igAccountId,
       threadKey: inboundMessage.threadKey,

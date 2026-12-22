@@ -10,10 +10,14 @@ import {
   selectInstagramPendingCandidates,
 } from '@/lib/instagram/dmQueue';
 import { runPendingBatch } from '@/lib/queue/pendingJobs';
+import { describeDbError } from '@/lib/db/describeDbError';
+import { refreshExpiringInstagramTokens } from '@/lib/instagram/accessToken';
 
 export const runtime = 'nodejs';
 
 const BATCH_SIZE = 10;
+/** Token refresh runs in the first minutes of each hour; more than one, so a late cron run still hits it. */
+const TOKEN_REFRESH_MINUTES = 5;
 
 /**
  * POST /api/instagram/process-pending
@@ -21,6 +25,7 @@ const BATCH_SIZE = 10;
  * Re-enqueues orphaned DMs, then processes up to 10 DUE jobs (due time fixed at enqueue). Each job is claimed atomically
  * with a lease (see lib/queue/pendingJobs), so overlapping runs cannot double-send and
  * crashed jobs are retried after the lease expires.
+ * In the first minutes of an hour it first renews Instagram tokens that expire soon.
  */
 export async function POST(request: NextRequest) {
   const cronSecret = process.env.INSTAGRAM_CRON_SECRET || process.env.CRON_SECRET;
@@ -30,6 +35,15 @@ export async function POST(request: NextRequest) {
 
   if (!cronSecret || headerSecret !== cronSecret) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  // Before the batch, so that neither its duration nor a failure can skip the refresh.
+  if (new Date().getUTCMinutes() < TOKEN_REFRESH_MINUTES) {
+    try {
+      await refreshExpiringInstagramTokens();
+    } catch (error) {
+      console.error('Instagram token refresh run failed', { errors: describeDbError(error) });
+    }
   }
 
   try {

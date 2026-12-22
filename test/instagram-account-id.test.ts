@@ -14,9 +14,14 @@ import { inspect } from 'node:util';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { db } from '../src/drizzle';
-import { instagramConnections } from '../src/drizzle/schema/instagram';
+import { instagramConnections, instagramDmPending, instagramPromoAudit } from '../src/drizzle/schema/instagram';
 import { users } from '../src/drizzle/schema/users';
 import { GET } from '../src/app/api/instagram/callback/route';
+import { POST as processPending } from '../src/app/api/instagram/process-pending/route';
+import { refreshExpiringInstagramTokens } from '../src/lib/instagram/accessToken';
+import { isInstagramConnectionUsable } from '../src/lib/instagram/connectionStatus';
+import { processIncomingDm, type StoredMessageInput } from '../src/lib/instagram/dmPipeline';
+import { enqueueInstagramDm } from '../src/lib/instagram/dmQueue';
 import { OAUTH_NONCE_COOKIE, generateOAuthNonce, signOAuthState } from '../src/lib/oauth/state';
 import { assertDisposableDatabase } from '../src/lib/testing/disposableDb';
 
@@ -237,4 +242,329 @@ test('instagram account id', { skip }, async (t) => {
       }
     });
   }
+
+  type ConnectionRow = typeof instagramConnections.$inferSelect;
+  const inDays = (days: number) => new Date(Date.now() + days * DAY_MS);
+  let rowCount = 0;
+
+  /** Inserts connection rows with IDs of their own, runs `body`, and deletes the rows again. */
+  async function withConnections(
+    rows: Array<Partial<ConnectionRow>>,
+    body: (ids: string[]) => Promise<void>
+  ): Promise<void> {
+    const values = rows.map((row) => ({
+      igAccountId: `555${run}${(rowCount += 1)}`,
+      userId: ownerId,
+      status: 'connected',
+      accessToken: 'old',
+      ...row,
+    }));
+    const ids = values.map((row) => row.igAccountId);
+    await db.insert(instagramConnections).values(values);
+    try {
+      await body(ids);
+    } finally {
+      await db.delete(instagramConnections).where(inArray(instagramConnections.igAccountId, ids));
+    }
+  }
+
+  async function connection(igAccountId: string): Promise<ConnectionRow> {
+    const [row] = await db
+      .select()
+      .from(instagramConnections)
+      .where(eq(instagramConnections.igAccountId, igAccountId));
+    assert.ok(row);
+    return row;
+  }
+
+  /** Answers refresh calls with `respond(token)`; any other request fails the test. Returns the tokens it saw. */
+  function stubRefresh(respond: (token: string) => Response | Promise<Response>): string[] {
+    const tokens: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      assert.equal(url.origin + url.pathname, 'https://graph.instagram.com/refresh_access_token');
+      const token = url.searchParams.get('access_token') ?? '';
+      tokens.push(token);
+      return respond(token);
+    }) as typeof fetch;
+    return tokens;
+  }
+
+  /** Collects everything logged while `body` runs. */
+  async function captureLogs(body: () => Promise<void>): Promise<string[]> {
+    const logs: string[] = [];
+    const original = { error: console.error, warn: console.warn, log: console.log };
+    const collect = (...args: unknown[]) => {
+      logs.push(inspect(args, { depth: null }));
+    };
+    console.error = collect;
+    console.warn = collect;
+    console.log = collect;
+    try {
+      await body();
+    } finally {
+      console.error = original.error;
+      console.warn = original.warn;
+      console.log = original.log;
+    }
+    return logs;
+  }
+
+  const renewed = () => Response.json({ access_token: 'new', token_type: 'bearer', expires_in: 5183944 });
+  const invalidToken = (token: string) =>
+    Response.json({ error: { message: 'invalid token ' + token, code: 190 } }, { status: 400 });
+
+  await t.test('refreshes a token that expires within 10 days', async () => {
+    await withConnections([{ tokenExpiresAt: inDays(5) }], async ([id]) => {
+      const tokens = stubRefresh(renewed);
+      await captureLogs(refreshExpiringInstagramTokens);
+      assert.deepEqual(tokens, ['old']);
+      const row = await connection(id!);
+      assert.equal(row.accessToken, 'new');
+      assert.equal(row.status, 'connected');
+      assertExpiresInDays(row.tokenExpiresAt, 59, 61);
+    });
+  });
+
+  await t.test('leaves other rows alone', async () => {
+    await withConnections(
+      [
+        { tokenExpiresAt: inDays(30) },
+        { tokenExpiresAt: inDays(-1) },
+        { tokenExpiresAt: null },
+        { tokenExpiresAt: inDays(5), status: 'disconnected' },
+        { tokenExpiresAt: inDays(5), accessToken: null },
+      ],
+      async (ids) => {
+        const before = await Promise.all(ids.map(connection));
+        const tokens = stubRefresh(renewed);
+        await captureLogs(refreshExpiringInstagramTokens);
+        assert.deepEqual(tokens, []);
+        assert.deepEqual(await Promise.all(ids.map(connection)), before);
+      }
+    );
+  });
+
+  await t.test('a run refreshes at most 3 tokens', async () => {
+    await withConnections(
+      Array.from({ length: 5 }, () => ({ tokenExpiresAt: inDays(5) })),
+      async () => {
+        const tokens = stubRefresh(renewed);
+        await captureLogs(refreshExpiringInstagramTokens);
+        assert.equal(tokens.length, 3);
+      }
+    );
+  });
+
+  await t.test('a failed refresh changes nothing and does not stop the others', async () => {
+    const transient: Array<[string, () => Response]> = [
+      ['HTTP 500', () => new Response('oops', { status: 500 })],
+      ['HTTP 429', () => Response.json({ error: { message: 'slow down', code: 4 } }, { status: 429 })],
+      ['another API error', () => Response.json({ error: { message: 'no', code: 10 } }, { status: 400 })],
+      ['no answer', () => { throw new Error('network'); }],
+    ];
+    for (const [name, respond] of transient) {
+      await withConnections(
+        [
+          { tokenExpiresAt: inDays(5), accessToken: 'fails' },
+          { tokenExpiresAt: inDays(5), accessToken: 'works' },
+        ],
+        async ([failing, working]) => {
+          const before = await connection(failing!);
+          stubRefresh((token) => (token === 'fails' ? respond() : renewed()));
+          await captureLogs(refreshExpiringInstagramTokens);
+          assert.deepEqual(await connection(failing!), before, name);
+          assert.equal((await connection(working!)).accessToken, 'new', name);
+        }
+      );
+    }
+  });
+
+  await t.test('a token Meta rejects with code 190 disconnects the account', async () => {
+    await withConnections([{ tokenExpiresAt: inDays(5), accessToken: secretToken }], async ([id]) => {
+      stubRefresh(invalidToken);
+      const logs = await captureLogs(refreshExpiringInstagramTokens);
+      const row = await connection(id!);
+      assert.equal(row.status, 'disconnected');
+      assert.equal(row.accessToken, null);
+      assert.ok(logs.some((text) => text.includes(id!) && text.includes('190')));
+      for (const text of logs) {
+        assert.ok(!text.includes(secretToken));
+        assert.ok(!text.includes(encodeURIComponent(secretToken)));
+      }
+    });
+  });
+
+  for (const [name, respond] of [
+    ['successful', renewed],
+    ['rejected', invalidToken],
+  ] as const) {
+    await t.test(`a relink during a ${name} refresh wins`, async () => {
+      await withConnections([{ tokenExpiresAt: inDays(5) }], async ([id]) => {
+        stubRefresh(async (token) => {
+          await db
+            .update(instagramConnections)
+            .set({ accessToken: 'relinked' })
+            .where(eq(instagramConnections.igAccountId, id!));
+          return respond(token);
+        });
+        await captureLogs(refreshExpiringInstagramTokens);
+        const row = await connection(id!);
+        assert.equal(row.accessToken, 'relinked');
+        assert.equal(row.status, 'connected');
+      });
+    });
+  }
+
+  const dm = (igAccountId: string, platformMessageId: string): StoredMessageInput => ({
+    igAccountId,
+    threadKey: `dm:${platformMessageId}`,
+    platformMessageId,
+    messageKind: 'dm',
+    direction: 'incoming',
+    senderIgId: 'sender',
+    recipientIgId: igAccountId,
+    messageText: 'hi',
+    sentAt: new Date().toISOString(),
+    rawPayload: {},
+    participantIgId: 'sender',
+  });
+  const threadState = { incomingMessageCount: 1, outgoingMessageCount: 0, lastPromoAt: null };
+
+  /** Runs the cron route as if it were `minute` past the next full hour. */
+  async function runCronAtMinute(minute: number, body: () => Promise<void>): Promise<void> {
+    const previousSecret = process.env.INSTAGRAM_CRON_SECRET;
+    process.env.INSTAGRAM_CRON_SECRET = 'test-cron-secret';
+    const hourMs = 60 * 60 * 1000;
+    const now = (Math.floor(Date.now() / hourMs) + 1) * hourMs + minute * 60_000 + 30_000;
+    t.mock.timers.enable({ apis: ['Date'], now });
+    try {
+      await body();
+    } finally {
+      t.mock.timers.reset();
+      if (previousSecret === undefined) delete process.env.INSTAGRAM_CRON_SECRET;
+      else process.env.INSTAGRAM_CRON_SECRET = previousSecret;
+    }
+  }
+
+  async function callCron(): Promise<void> {
+    let status = 0;
+    await captureLogs(async () => {
+      const response = await processPending(
+        new NextRequest('https://rudolpho-chat.de/api/instagram/process-pending', {
+          method: 'POST',
+          headers: { 'x-cron-secret': 'test-cron-secret' },
+        })
+      );
+      status = response.status;
+    });
+    assert.equal(status, 200);
+  }
+
+  for (const minute of [0, 1, 4]) {
+    await t.test(`cron route in minute ${minute} renews a due token past its original expiry`, async () => {
+      await runCronAtMinute(minute, async () => {
+        const originalExpiry = inDays(5);
+        await withConnections([{ tokenExpiresAt: originalExpiry }], async ([id]) => {
+          stubRefresh(renewed);
+          await callCron();
+          const row = await connection(id!);
+          assert.equal(row.accessToken, 'new');
+          assert.equal(isInstagramConnectionUsable(row, new Date(originalExpiry.getTime() + DAY_MS)), true);
+        });
+      });
+    });
+  }
+
+  await t.test('cron route in minute 5 does not refresh', async () => {
+    await runCronAtMinute(5, async () => {
+      await withConnections([{ tokenExpiresAt: inDays(5) }], async () => {
+        const tokens = stubRefresh(renewed);
+        await callCron();
+        assert.deepEqual(tokens, []);
+      });
+    });
+  });
+
+  await t.test('cron route disconnects on code 190 and keeps the row on a transient failure', async () => {
+    await runCronAtMinute(1, async () => {
+      await withConnections(
+        [
+          { tokenExpiresAt: inDays(5), accessToken: 'revoked' },
+          { tokenExpiresAt: inDays(5), accessToken: 'unlucky' },
+        ],
+        async ([revoked, unlucky]) => {
+          const before = await connection(unlucky!);
+          stubRefresh((token) =>
+            token === 'revoked' ? invalidToken(token) : new Response('oops', { status: 500 })
+          );
+          await callCron();
+          const row = await connection(revoked!);
+          assert.equal(row.status, 'disconnected');
+          assert.equal(row.accessToken, null);
+          assert.deepEqual(await connection(unlucky!), before);
+        }
+      );
+    });
+  });
+
+  await t.test('cron route refreshes before it processes the DM batch', async () => {
+    const mid = `order_${run}`;
+    const jobStatus = async () => {
+      const [job] = await db
+        .select({ status: instagramDmPending.status })
+        .from(instagramDmPending)
+        .where(eq(instagramDmPending.platformMessageId, mid));
+      return job?.status;
+    };
+    try {
+      await enqueueInstagramDm(dm(`unlinked${run}`, mid), threadState, new Date(Date.now() - DAY_MS));
+      await runCronAtMinute(0, async () => {
+        await withConnections([{ tokenExpiresAt: inDays(5) }], async () => {
+          let statusDuringRefresh: string | undefined;
+          stubRefresh(async () => {
+            statusDuringRefresh = await jobStatus();
+            return renewed();
+          });
+          await callCron();
+          assert.equal(statusDuringRefresh, 'pending');
+          assert.equal(await jobStatus(), 'done');
+        });
+      });
+    } finally {
+      await db.delete(instagramDmPending).where(eq(instagramDmPending.platformMessageId, mid));
+      await db.delete(instagramPromoAudit).where(eq(instagramPromoAudit.platformMessageId, mid));
+    }
+  });
+
+  await t.test('no reply without a usable connection', async () => {
+    const previousToken = process.env.INSTAGRAM_ACCESS_TOKEN;
+    process.env.INSTAGRAM_ACCESS_TOKEN = 'env-token';
+    try {
+      await withConnections(
+        [
+          { tokenExpiresAt: inDays(-1) },
+          { tokenExpiresAt: null, accessToken: null },
+          { tokenExpiresAt: inDays(5), status: 'disconnected' },
+        ],
+        async (ids) => {
+          const calls = stubRefresh(renewed);
+          for (const id of ids) {
+            const mid = `unusable_${id}`;
+            await captureLogs(() => processIncomingDm({ inboundMessage: dm(id, mid), threadState }));
+            const audits = await db
+              .select({ reason: instagramPromoAudit.reason })
+              .from(instagramPromoAudit)
+              .where(eq(instagramPromoAudit.platformMessageId, mid));
+            await db.delete(instagramPromoAudit).where(eq(instagramPromoAudit.platformMessageId, mid));
+            assert.deepEqual(audits, [{ reason: 'missing_connection_or_token' }]);
+          }
+          assert.deepEqual(calls, []);
+        }
+      );
+    } finally {
+      if (previousToken === undefined) delete process.env.INSTAGRAM_ACCESS_TOKEN;
+      else process.env.INSTAGRAM_ACCESS_TOKEN = previousToken;
+    }
+  });
 });

@@ -1,3 +1,13 @@
+import { and, eq, gt, isNotNull, lte, sql } from 'drizzle-orm';
+import { db } from '@/drizzle';
+import { instagramConnections } from '@/drizzle/schema/instagram';
+
+/** Meta's code for a token that is invalid, expired or revoked: retrying cannot help. */
+const INVALID_TOKEN_CODE = 190;
+const REFRESH_AHEAD_MS = 10 * 24 * 60 * 60 * 1000;
+/** Three calls of at most 15 s end before the next cron run starts. */
+const MAX_REFRESHES_PER_RUN = 3;
+
 export type TokenResult =
   | { ok: true; accessToken: string; expiresInSeconds: number }
   | { ok: false; status?: number; apiErrorCode?: number }; // no status: the request itself failed
@@ -45,5 +55,57 @@ async function requestToken(path: string, query: Record<string, string>): Promis
     return { ok: true, accessToken, expiresInSeconds: expiresIn };
   } catch {
     return status === undefined ? { ok: false } : { ok: false, status };
+  }
+}
+
+/**
+ * Renews tokens that expire within 10 days, a few per run and in random order so that failing
+ * rows cannot starve the others. A token Meta calls invalid disconnects the account; any other
+ * failure leaves the row for the next run.
+ */
+export async function refreshExpiringInstagramTokens(): Promise<void> {
+  const now = new Date();
+  const due = await db
+    .select({ igAccountId: instagramConnections.igAccountId, accessToken: instagramConnections.accessToken })
+    .from(instagramConnections)
+    .where(
+      and(
+        eq(instagramConnections.status, 'connected'),
+        isNotNull(instagramConnections.accessToken),
+        gt(instagramConnections.tokenExpiresAt, now),
+        lte(instagramConnections.tokenExpiresAt, new Date(now.getTime() + REFRESH_AHEAD_MS))
+      )
+    )
+    .orderBy(sql`random()`)
+    .limit(MAX_REFRESHES_PER_RUN);
+
+  for (const { igAccountId, accessToken } of due) {
+    if (!accessToken) continue;
+    const result = await refreshLongLivedToken(accessToken);
+
+    if (!result.ok) {
+      console.error('Instagram token refresh failed', {
+        igAccountId,
+        status: result.status ?? null,
+        apiErrorCode: result.apiErrorCode ?? null,
+      });
+      if (result.apiErrorCode !== INVALID_TOKEN_CODE) continue;
+    }
+
+    // Only the row that still holds the token we read: a relink in the meantime wins.
+    await db
+      .update(instagramConnections)
+      .set(
+        result.ok
+          ? {
+              accessToken: result.accessToken,
+              tokenExpiresAt: new Date(Date.now() + result.expiresInSeconds * 1000),
+              updatedAt: new Date(),
+            }
+          : { status: 'disconnected', accessToken: null, updatedAt: new Date() }
+      )
+      .where(
+        and(eq(instagramConnections.igAccountId, igAccountId), eq(instagramConnections.accessToken, accessToken))
+      );
   }
 }
