@@ -22,16 +22,19 @@ function parseOutgoingText(client: TelegramClient, text: string): [string, Api.T
   return parseMode ? parseMode.parse(text) : [text, []];
 }
 
-function newUnauthenticatedClient(): TelegramClient {
+/** Telegram binds a login code to the auth key that requested it, so sign-in must reuse that session. */
+function newLoginClient(sessionString = ''): TelegramClient {
   const { apiId, apiHash } = getTelegramApiCredentials();
-  return new TelegramClient(new StringSession(''), apiId, apiHash, { connectionRetries: 3 });
+  return new TelegramClient(new StringSession(sessionString), apiId, apiHash, { connectionRetries: 3 });
 }
 
 export async function gramjsSendLoginCode(phoneNumber: string): Promise<{
   phoneCodeHash: string;
   isCodeViaApp: boolean;
+  /** Pre-login session; pass it to gramjsCompleteLogin. */
+  sessionString: string;
 }> {
-  const client = newUnauthenticatedClient();
+  const client = newLoginClient();
   await client.connect();
   try {
     const { apiId, apiHash } = getTelegramApiCredentials();
@@ -39,13 +42,18 @@ export async function gramjsSendLoginCode(phoneNumber: string): Promise<{
     if (typeof res.phoneCodeHash !== 'string') {
       throw new Error('Telegram did not return phoneCodeHash');
     }
-    return { phoneCodeHash: res.phoneCodeHash, isCodeViaApp: Boolean(res.isCodeViaApp) };
+    return {
+      phoneCodeHash: res.phoneCodeHash,
+      isCodeViaApp: Boolean(res.isCodeViaApp),
+      sessionString: String(client.session.save()),
+    };
   } finally {
     await client.disconnect();
   }
 }
 
 export async function gramjsCompleteLogin(params: {
+  sessionString: string;
   phoneNumber: string;
   phoneCodeHash: string;
   phoneCode: string;
@@ -54,7 +62,7 @@ export async function gramjsCompleteLogin(params: {
   telegramUserId: string;
   telegramUsername: string | null;
 }> {
-  const client = newUnauthenticatedClient();
+  const client = newLoginClient(params.sessionString);
   await client.connect();
   try {
     const auth = await client.invoke(

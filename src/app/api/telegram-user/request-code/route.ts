@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '@/drizzle';
 import { telegramUserSessions } from '@/drizzle/schema/telegram';
 import { gramjsSendLoginCode } from '@/lib/telegram/gramjsUserClient';
+import { encryptSessionString } from '@/lib/telegram/sessionCrypto';
 import { normalizeTelegramUsernameInput } from '@/lib/telegram/telegramUsername';
 import { requireAuthenticatedUser, validateRequestedUserId } from '@/lib/security/requestAuth';
 
@@ -79,7 +80,8 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const { phoneCodeHash } = await gramjsSendLoginCode(phone);
+    const { phoneCodeHash, sessionString } = await gramjsSendLoginCode(phone);
+    const encryptedSession = encryptSessionString(sessionString);
     const now = new Date();
     await db
       .insert(telegramUserSessions)
@@ -87,6 +89,7 @@ export async function POST(request: NextRequest) {
         userId,
         phoneNumber: phone,
         phoneCodeHash,
+        encryptedSession,
         intendedUsername,
         status: 'awaiting_code',
         lastError: null,
@@ -98,7 +101,7 @@ export async function POST(request: NextRequest) {
           phoneNumber: phone,
           phoneCodeHash,
           intendedUsername,
-          encryptedSession: null,
+          encryptedSession,
           telegramUserId: null,
           telegramUsername: null,
           status: 'awaiting_code',

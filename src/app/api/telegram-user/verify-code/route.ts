@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { db } from '@/drizzle';
 import { telegramUserSessions } from '@/drizzle/schema/telegram';
 import { gramjsCompleteLogin } from '@/lib/telegram/gramjsUserClient';
-import { encryptSessionString } from '@/lib/telegram/sessionCrypto';
+import { decryptSessionString, encryptSessionString } from '@/lib/telegram/sessionCrypto';
 import { requireAuthenticatedUser, validateRequestedUserId } from '@/lib/security/requestAuth';
 
 export const runtime = 'nodejs';
@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
     .where(eq(telegramUserSessions.userId, userId))
     .limit(1);
   const row = rows[0];
-  if (!row || row.status !== 'awaiting_code' || !row.phoneNumber || !row.phoneCodeHash) {
+  if (!row || row.status !== 'awaiting_code' || !row.phoneNumber || !row.phoneCodeHash || !row.encryptedSession) {
     return NextResponse.json(
       { error: 'No pending login for this user. Request a new code first.' },
       { status: 400 }
@@ -63,6 +63,7 @@ export async function POST(request: NextRequest) {
 
   try {
     const login = await gramjsCompleteLogin({
+      sessionString: decryptSessionString(row.encryptedSession),
       phoneNumber: row.phoneNumber,
       phoneCodeHash: row.phoneCodeHash,
       phoneCode,
@@ -77,6 +78,7 @@ export async function POST(request: NextRequest) {
             status: 'error',
             lastError: 'telegram_username_mismatch',
             phoneCodeHash: null,
+            encryptedSession: null,
             updatedAt: new Date(),
           })
           .where(eq(telegramUserSessions.userId, userId));
