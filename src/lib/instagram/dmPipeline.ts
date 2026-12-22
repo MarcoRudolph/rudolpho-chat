@@ -13,12 +13,12 @@ import { canAffordEstimatedMessage } from '@/lib/billing/service';
 import { deliverOutboundReply } from '@/lib/outbound/outboundReplies';
 import { isDmAutorespondEnabled } from '@/lib/autorespond/settings';
 import {
-  buildSystemPrompt,
   generateAiReply,
   getActivePersonaForUser,
   getDelayBoundsFromPersona,
+  prepareReplyInputs,
 } from '@/lib/persona/personaAi';
-import { resolveActiveSkills } from '@/lib/persona/personaSkills';
+import { type HistoryRow } from '@/lib/persona/personaSkills';
 import { getUserPlan } from '@/lib/subscription';
 import { isInstagramConnectionUsable } from './connectionStatus';
 import { decideProductLink } from './productLinkDecision';
@@ -127,32 +127,19 @@ export async function getConnectionByAccountId(igAccountId: string): Promise<Con
 async function getRecentThreadMessages(
   igAccountId: string,
   threadKey: string,
-  excludeMessageId: string
-): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
-  const rows = await db
+  limit: number
+): Promise<HistoryRow[]> {
+  return db
     .select({
       platformMessageId: instagramMessages.platformMessageId,
       direction: instagramMessages.direction,
       messageText: instagramMessages.messageText,
+      sentAt: instagramMessages.sentAt,
     })
     .from(instagramMessages)
     .where(and(eq(instagramMessages.igAccountId, igAccountId), eq(instagramMessages.threadKey, threadKey)))
     .orderBy(desc(instagramMessages.sentAt))
-    .limit(20);
-
-  return rows
-    .filter(
-      (row) =>
-        row.platformMessageId !== excludeMessageId &&
-        typeof row.messageText === 'string' &&
-        row.messageText.trim().length > 0 &&
-        (row.direction === 'incoming' || row.direction === 'outgoing')
-    )
-    .reverse()
-    .map((row) => ({
-      role: row.direction === 'incoming' ? 'user' : 'assistant',
-      content: row.messageText as string,
-    }));
+    .limit(limit);
 }
 
 function wait(ms: number) {
@@ -562,15 +549,19 @@ export async function processIncomingDm(input: DmOrchestrationInput): Promise<vo
       }.`
     : 'Do not include product links unless explicitly asked in the current message.';
 
-  const history = await getRecentThreadMessages(
-    inboundMessage.igAccountId,
-    inboundMessage.threadKey,
-    inboundMessage.platformMessageId
-  );
-
   const subscriptionPlan = normalizePlan(await getUserPlan(connection.userId));
   const maxReplyChars = getPersonaReplyMaxChars(subscriptionPlan);
-  const activeSkills = resolveActiveSkills(persona.skills, subscriptionPlan);
+
+  const replyInputs = await prepareReplyInputs({
+    persona,
+    plan: subscriptionPlan,
+    surface: 'instagram',
+    promoInstruction,
+    currentMessageId: inboundMessage.platformMessageId,
+    now: new Date(),
+    loadNewestRows: (limit) =>
+      getRecentThreadMessages(inboundMessage.igAccountId, inboundMessage.threadKey, limit),
+  });
 
   const userId = connection.userId;
   type PromoState = {
@@ -620,8 +611,8 @@ export async function processIncomingDm(input: DmOrchestrationInput): Promise<vo
       }
 
       const aiReply = await generateAiReply(
-        buildSystemPrompt(persona, promoInstruction, 'instagram', activeSkills),
-        history,
+        replyInputs.systemPrompt,
+        replyInputs.history,
         inboundMessage.messageText as string,
         { maxReplyChars }
       );
