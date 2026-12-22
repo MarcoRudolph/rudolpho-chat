@@ -8,6 +8,7 @@ import {
 } from '@/lib/billing/plans';
 import { type ProductLink } from '@/lib/instagram/productLinkDecision';
 import { buildChatCompletionParams, getOpenAiChatModel } from './openaiModel';
+import { buildSkillInstructions, normalizePersonaSkills, readStoredSkills, type PersonaSkills } from './personaSkills';
 
 export type PersonaRecord = {
   id: number;
@@ -20,6 +21,7 @@ export type NormalizedPersona = {
   transparencyMode: boolean;
   personality: Record<string, unknown>;
   productLinks: ProductLink[];
+  skills: PersonaSkills;
 };
 
 export type PersonaReplySurface = 'instagram' | 'telegram';
@@ -72,6 +74,7 @@ export function normalizePersona(row: PersonaRecord): NormalizedPersona {
     transparencyMode,
     personality,
     productLinks,
+    skills: normalizePersonaSkills(readStoredSkills(payload)),
   };
 }
 
@@ -125,7 +128,8 @@ function personaDisplayName(persona: NormalizedPersona): string {
 export function buildSystemPrompt(
   persona: NormalizedPersona,
   promoInstruction: string,
-  surface: PersonaReplySurface
+  surface: PersonaReplySurface,
+  activeSkills: PersonaSkills
 ): string {
   const name = personaDisplayName(persona);
 
@@ -158,6 +162,7 @@ export function buildSystemPrompt(
     'Stay concise, helpful, and match the user language (German or English).',
     'Avoid spammy promotion and avoid repeating links unless explicitly asked.',
     promoInstruction,
+    ...buildSkillInstructions(activeSkills),
     `Persona profile JSON: ${personaToPrompt(persona)}`,
   ].join('\n');
 }

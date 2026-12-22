@@ -73,6 +73,7 @@ test('the personality the dashboard stores reaches the DM prompt untruncated', (
     transparencyMode: true,
     personality: stored,
     productLinks: [],
+    skills: { humanize: true, conversationContext: true, knowledgeAnswer: true },
   });
   assert.ok(prompt.length < 5_000);
   const roundTrip = JSON.parse(prompt) as typeof stored;

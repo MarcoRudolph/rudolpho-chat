@@ -17,6 +17,7 @@ import {
   getActivePersonaForUser,
   getDelayBoundsFromPersona,
 } from '@/lib/persona/personaAi';
+import { resolveActiveSkills } from '@/lib/persona/personaSkills';
 import { getUserPlan } from '@/lib/subscription';
 import { gramjsFindOutgoingMessage, gramjsSendMessageAsUser, newTelegramRandomId } from './gramjsUserClient';
 import { classifyTelegramSendError } from './sendMessageResult';
@@ -297,6 +298,7 @@ export async function processIncomingTelegram(input: TelegramOrchestrationInput)
 
   const subscriptionPlan = normalizePlan(await getUserPlan(inboundMessage.userId));
   const maxReplyChars = getPersonaReplyMaxChars(subscriptionPlan);
+  const activeSkills = resolveActiveSkills(persona.skills, subscriptionPlan);
 
   const userId = inboundMessage.userId;
   type PromoState = { shouldSendPromo: boolean };
@@ -319,7 +321,7 @@ export async function processIncomingTelegram(input: TelegramOrchestrationInput)
       if (!affordability.allowed) return null;
 
       const aiReply = await generateAiReply(
-        buildSystemPrompt(persona, promoInstruction, 'telegram'),
+        buildSystemPrompt(persona, promoInstruction, 'telegram', activeSkills),
         history,
         inboundMessage.messageText as string,
         { maxReplyChars }

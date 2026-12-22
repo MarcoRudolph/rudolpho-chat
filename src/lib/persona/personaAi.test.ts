@@ -7,6 +7,8 @@ import {
   type NormalizedPersona,
 } from './personaAi';
 
+const NO_SKILLS = { humanize: false, conversationContext: false, knowledgeAnswer: false };
+
 const DISCLOSURE_INSTAGRAM =
   'Always disclose naturally that you are an AI assistant for this Instagram account.';
 const DISCLOSURE_TELEGRAM =
@@ -18,17 +20,18 @@ const persona = (overrides: Partial<NormalizedPersona> = {}): NormalizedPersona 
   transparencyMode: true,
   personality: { name: 'Eden Roberts', description: 'Fitness creator from Berlin' },
   productLinks: [],
+  skills: { humanize: true, conversationContext: true, knowledgeAnswer: true },
   ...overrides,
 });
 
 test('transparency on: the prompt tells the model to disclose it is an AI assistant', () => {
-  assert.ok(buildSystemPrompt(persona(), '', 'instagram').includes(DISCLOSURE_INSTAGRAM));
-  assert.ok(buildSystemPrompt(persona(), '', 'telegram').includes(DISCLOSURE_TELEGRAM));
+  assert.ok(buildSystemPrompt(persona(), '', 'instagram', NO_SKILLS).includes(DISCLOSURE_INSTAGRAM));
+  assert.ok(buildSystemPrompt(persona(), '', 'telegram', NO_SKILLS).includes(DISCLOSURE_TELEGRAM));
 });
 
 test('transparency off: the prompt makes the model write as the persona itself', () => {
   for (const surface of ['instagram', 'telegram'] as const) {
-    const prompt = buildSystemPrompt(persona({ transparencyMode: false }), '', surface);
+    const prompt = buildSystemPrompt(persona({ transparencyMode: false }), '', surface, NO_SKILLS);
     assert.ok(prompt.startsWith('You are Eden Roberts, the person described in the persona profile'), surface);
     assert.ok(prompt.includes('Write in the first person as Eden Roberts.'), surface);
     assert.ok(!prompt.includes('Always disclose'), surface);
@@ -38,7 +41,7 @@ test('transparency off: the prompt makes the model write as the persona itself',
 });
 
 test('transparency off: a sincere direct question about AI still gets a truthful answer', () => {
-  const prompt = buildSystemPrompt(persona({ transparencyMode: false }), '', 'instagram');
+  const prompt = buildSystemPrompt(persona({ transparencyMode: false }), '', 'instagram', NO_SKILLS);
   assert.match(prompt, /sincerely and directly asks whether they are talking to an AI or a bot/);
   assert.match(prompt, /truthfully/);
 });
@@ -47,7 +50,8 @@ test('transparency off without a persona name falls back to a neutral descriptio
   const prompt = buildSystemPrompt(
     persona({ transparencyMode: false, personality: { name: '   ' } }),
     '',
-    'instagram'
+    'instagram',
+    NO_SKILLS
   );
   assert.ok(prompt.startsWith('You are the account owner, the person described in the persona profile'));
 });

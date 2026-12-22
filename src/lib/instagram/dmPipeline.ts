@@ -18,6 +18,7 @@ import {
   getActivePersonaForUser,
   getDelayBoundsFromPersona,
 } from '@/lib/persona/personaAi';
+import { resolveActiveSkills } from '@/lib/persona/personaSkills';
 import { getUserPlan } from '@/lib/subscription';
 import { isInstagramConnectionUsable } from './connectionStatus';
 import { decideProductLink } from './productLinkDecision';
@@ -569,6 +570,7 @@ export async function processIncomingDm(input: DmOrchestrationInput): Promise<vo
 
   const subscriptionPlan = normalizePlan(await getUserPlan(connection.userId));
   const maxReplyChars = getPersonaReplyMaxChars(subscriptionPlan);
+  const activeSkills = resolveActiveSkills(persona.skills, subscriptionPlan);
 
   const userId = connection.userId;
   type PromoState = {
@@ -618,7 +620,7 @@ export async function processIncomingDm(input: DmOrchestrationInput): Promise<vo
       }
 
       const aiReply = await generateAiReply(
-        buildSystemPrompt(persona, promoInstruction, 'instagram'),
+        buildSystemPrompt(persona, promoInstruction, 'instagram', activeSkills),
         history,
         inboundMessage.messageText as string,
         { maxReplyChars }
