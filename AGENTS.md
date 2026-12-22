@@ -25,7 +25,8 @@ This file is for future agents and maintainers. It is the fastest context handof
   - Instagram requires `instagram_*` tables.
   - Telegram worker requires `telegram_user_sessions` and related `telegram_*` tables.
 - Required env categories:
-  - DB/auth: `POSTGRES_URL`, Supabase keys.
+  - DB/auth: `POSTGRES_URL`, Supabase keys. Production does not use `POSTGRES_URL`: the Worker connects through the `HYPERDRIVE` binding in `wrangler.toml`, which wins whenever it is bound (`resolveDatabase` in `src/drizzle/index.ts`). `POSTGRES_URL` is for local use, scripts, the Telegram worker and rollback.
+  - Query caching on the Hyperdrive config must stay **off**. Hyperdrive would otherwise serve queue, credit and connection rows up to 60 s stale.
   - AI: `OPENAI_API_KEY`. Model defaults to `gpt-5.6-terra` (`src/lib/persona/openaiModel.ts`); `OPENAI_MODEL` only accepts models with a probed profile there. `OPENAI_MODEL`, `OPENAI_COST_INPUT_PER_1M_USD` and `OPENAI_COST_OUTPUT_PER_1M_USD` are one configuration set — change and roll back all three together, or usage is billed at the wrong rate (unset rates bill 0).
   - Instagram: webhook verify token + app secret + IG access-token flow vars.
   - Telegram MTProto: `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_SECRET`.
@@ -41,12 +42,18 @@ This file is for future agents and maintainers. It is the fastest context handof
 - Worker-only images may not include migration artifacts; "run migration inside worker container" can fail. Prefer schema migration in deployment pipeline against the same `POSTGRES_URL`.
 - Strict TypeScript config (`noUncheckedIndexedAccess`) can break previously valid index access. Treat `arr[0]` as nullable.
 - The live database enforces foreign keys on the Instagram tables that the Drizzle schema does not declare. A message row needs its connection row and its thread row first. A database built only with drizzle-kit push has no such constraints; test/queue-billing-concurrency.test.ts adds the message→thread one itself.
+- The host's `INPUT` allowlist does not protect ports that Docker publishes: that traffic is DNATed and passes `FORWARD`. 5435 and 6546 are open to the internet.
+- A `[db] call failed` after ~19.5 s on the public path (`databaseSource` is not `hyperdrive`) means the SYN was lost before it reached the server. It depends on the Cloudflare egress address, so it is constant for the cron and random for dashboard requests.
+- Run `npx tsc --noEmit` and `npm run cf:build` one after the other: the build replaces `.next/types`, which `tsconfig` includes.
 - DB-gated suites (test:queue-billing, test:instagram-account-id) need DISPOSABLE_DB_NAME=<database> next to their flag. They refuse to run unless POSTGRES_URL opens exactly that database (src/lib/testing/disposableDb.ts) and never run against postgres. Use a database name of your own per run; never adopt or drop a test database you did not create.
 
 ## Instagram Integration (Critical)
 
 - Account ID: instagram_connections.ig_account_id is the Instagram professional account ID — user_id of GET graph.instagram.com/me, the value of entry.id in webhooks. It is not the user_id returned by the OAuth token exchange (app-scoped). The callback reads it from /me and refuses to link without it.
+- Token: the callback exchanges the one-hour login token for a 60-day token and refuses to link without it (`src/lib/instagram/accessToken.ts`). `process-pending` renews tokens that expire within 10 days, before the DM batch, in minutes 0-4 of each hour, at most 3 per run. Meta's code 190 sets the row to `disconnected` and clears the token; any other failure is retried. Both writes require the token that was read, so a relink wins.
+- Replies need a connection that passes `isInstagramConnectionUsable`. There is no fallback to an environment token.
 - Inbound:
+  - Webhook answers: 200 when every event was stored, was a duplicate or belongs to an account nobody linked (dropped, one warning); 503 when the database fails, so Meta redelivers.
   - `POST /api/instagram/webhook` verifies optional HMAC signature and parses both `messaging` and `changes` entries.
   - Messages/comments are normalized and written via `recordInstagramMessage`.
   - New incoming DMs are enqueued into `instagram_dm_pending` with a due time (`process_after_at`) drawn once from the persona delay window.
@@ -111,6 +118,24 @@ Production is one Cloudflare Worker, `rudolpho-chat` (OpenNext build, entry `wor
 - **Cloudflare MCP**: OAuth-connected. Confirm with its `whoami` tool. The account is the only one on the session, so `accountId` resolves by itself inside `execute`. Reads of Workers, observability, builds and DNS all work. Writes were not tested; a refused call names the permission it needs.
 - **Wrangler**: installed (`npx wrangler`, pinned in `package.json`) but **not logged in on the Hermes server**, and no `CLOUDFLARE_API_TOKEN` exists in `.env`. `npx wrangler whoami` tells you in two seconds. `wrangler login` needs a browser callback to localhost, so on this remote machine use an API token in the environment instead. Until then, every wrangler command that talks to the account fails; do not conclude that production is unreachable, use the MCP.
 - If the MCP tools are missing, the session needs re-authorization (`/mcp`). `uvx mcp2cli @cloudflare` is the shell fallback.
+
+### Database path (since 2026-12-22)
+
+Worker → Hyperdrive → Workers VPC service → Cloudflare Tunnel → `supabase-rudolphochat-db`, TLS with `verify_full`.
+
+| Part | Name / ID |
+|---|---|
+| Hyperdrive | `rudolphochat-postgres`, `0d61e20231e84ed89637ecd3485db808`, caching off, 20 connections |
+| VPC service | `rudolphochat-postgres`, `01a29c27-b91c-75b1-a6a5-e3d6844d0f7e`, port **5435** (the port Postgres uses inside its container) |
+| Tunnel | `rudolphochat-db`, `e6424ea4-c724-473b-a916-bd079e127084` |
+| CA certificate | `rudolphochat-db-ca`, `f6ba2006-ad07-4277-bfb2-acbefa3e7143` |
+| Server | `/opt/cloudflared-rudolphochat` (compose project, tunnel token in `.env`, CA and server certificate in `tls/`) |
+
+- CA and server certificate expire on **2036-12-19**. After that every connection fails.
+- The server certificate is in the database container under `/etc/postgresql-custom/tls` (volume `supabase-rudolphochat_db-config`). Postgres does not start with `ssl = on` if it cannot read the key. Reset: `ALTER SYSTEM RESET ssl`, `ssl_cert_file`, `ssl_key_file`, then `SELECT pg_reload_conf()`; if Postgres is down, remove the three lines from `/opt/supabase-rudolphochat/volumes/db/data/postgresql.auto.conf`.
+- Which path is in use: `GET /api/test-db` (internal key) reports `databaseSource`: `hyperdrive`, `env` or `binding`.
+- Rollback: `wrangler rollback`, or revert the `[[hyperdrive]]` block. That returns to the public path with its random timeouts.
+- `npm run cf:preview` needs `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` set to a Postgres URL.
 
 ### How deploys happen
 
