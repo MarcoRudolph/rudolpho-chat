@@ -67,6 +67,15 @@ This file is for future agents and maintainers. It is the fastest context handof
   - Product links are governed by `decideProductLink` and cooldown/thread counters.
   - Audit table: `instagram_promo_audit`.
 
+## Persona Skills (paid plans)
+
+- Three skills per persona: `humanize`, `conversationContext`, `knowledgeAnswer`. All rules are in `src/lib/persona/personaSkills.ts`.
+- Stored as `personas.data.skills`, at the top level, never inside `personality`. A skill is off only when its value is exactly `false`; a persona without the key has all three on. In a legacy nested row (`data.data`) the skills are read from the nested object and a top-level value next to it is ignored (`readStoredSkills`).
+- Applied when the reply is written: `prepareReplyInputs` in `src/lib/persona/personaAi.ts` is the only place that turns plan and stored skills into history limit, history and prompt; `processIncomingDm` and `processIncomingTelegram` call it. On the `free` plan no skill is active and prompt and history are the ones from before skills existed (`personaAiSkills.test.ts` and `prepareReplyInputs.test.ts` pin the prompt against `promptBeforeSkills.fixture.json`; `prepareReplyInputs.test.ts` also pins the history).
+- `conversationContext` reads up to 100 messages: the 20 newest always, older ones while they are within 14 days and 12,000 characters of history text.
+- The dashboard panel is in `src/app/dashboard/page.tsx` under the System Prompt card. `/api/edit-persona` replaces `personas.data`; the one key it keeps when the client sends none is `skills` (`keepStoredSkills`). Anything else stored there must be sent by the dashboard on every save.
+- Rollback: revert the feature commits, but keep the commit that changes `/api/edit-persona` and the two `personaSkills.ts` commits before it, so a save from the old dashboard does not erase a stored choice. `wrangler rollback` restores the old route as well: once a paid account exists, record the choices first (`select id, "userId", data->'skills' from personas where data ? 'skills'`).
+
 ## Telegram MTProto Worker (Critical)
 
 - This is user-account automation (GramJS), not Bot API.
