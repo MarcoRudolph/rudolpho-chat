@@ -6,6 +6,12 @@ import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogD
 import ProductLinkModal from '@/components/ui/ProductLinkModal';
 import AIPersonaBuilderModal from '@/components/ui/AIPersonaBuilderModal';
 import { mapGeneratedPersonaToPersonality } from '@/lib/persona/generatedPersona';
+import {
+  PERSONA_SKILL_KEYS,
+  normalizePersonaSkills,
+  splitPersonaSkills,
+  type PersonaSkills,
+} from '@/lib/persona/personaSkills';
 import AddValueModal from '@/components/ui/AddValueModal';
 import EditValueModal from '@/components/ui/EditValueModal';
 
@@ -58,6 +64,7 @@ type Personality = {
   delayMax?: number;
   userId?: string;
   transparencyMode?: boolean;
+  skills?: PersonaSkills;
 };
 
 // New type for the complete persona data structure
@@ -70,6 +77,7 @@ type PersonaData = {
     sendingBehavior: string;
   }>;
   transparencyMode?: boolean;
+  skills?: PersonaSkills;
 };
 
 function DashboardContent() {
@@ -1119,10 +1127,14 @@ function DashboardContent() {
       userId = data.session.user.id as string;
     }
 
+    // Skills are stored next to the personality, never inside it: the personality is what the
+    // reply prompt serialises (spec 5.2).
+    const { personality: personalityFields, skills } = splitPersonaSkills(personalitySnapshot);
     const personaData: PersonaData = {
-      personality: { ...personalitySnapshot, userId },
+      personality: { ...personalityFields, userId },
       productLinks: productLinksSnapshot,
-      transparencyMode: personalitySnapshot.transparencyMode
+      transparencyMode: personalitySnapshot.transparencyMode,
+      skills,
     };
 
     if (personaIdAtStart) {
@@ -1252,7 +1264,8 @@ function DashboardContent() {
             // New structure with personality and productLinks
             const personaPersonality = {
               ...data.persona.personality,
-              transparencyMode: data.persona.transparencyMode ?? true // Default to true if not set
+              transparencyMode: data.persona.transparencyMode ?? true, // Default to true if not set
+              skills: normalizePersonaSkills(data.persona.skills),
             };
             setPersonality(personaPersonality);
             setProductLinks(convertProductLinks(data.persona.productLinks || []));
@@ -1261,7 +1274,8 @@ function DashboardContent() {
             // Old structure - treat the entire persona as personality data
             const oldPersonality = {
               ...data.persona as unknown as Personality,
-              transparencyMode: data.persona.transparencyMode ?? true // Default to true if not set
+              transparencyMode: data.persona.transparencyMode ?? true, // Default to true if not set
+              skills: normalizePersonaSkills(data.persona.skills),
             };
             setPersonality(oldPersonality);
             setProductLinks([]);
@@ -2678,6 +2692,7 @@ function DashboardContent() {
                       name: currentName,
                       description: currentDescription,
                       systemPrompt: '',
+                      skills: personality.skills,
                       childhoodExperiences: {
                         personalDevelopment: [],
                         sexuality: [],
@@ -2910,6 +2925,57 @@ function DashboardContent() {
               value={personality.systemPrompt || ''}
               onChange={e => setPersonality(prev => ({ ...prev, systemPrompt: e.target.value }))}
             />
+          </div>
+
+          {/* Skills Section as Card */}
+          <div className="bg-[#15192a]/80 backdrop-blur-lg rounded-xl shadow-2xl p-6 text-white">
+            {!isProUser && (
+              <button
+                type="button"
+                onClick={handleUpgrade}
+                className="mb-3 rounded-full border border-yellow-400/60 bg-yellow-500/10 px-3 py-1 text-xs font-semibold text-yellow-100 hover:bg-yellow-500/20"
+              >
+                {t('dashboard.skills.paidOnly')}
+              </button>
+            )}
+            <div className={isProUser ? '' : 'opacity-50'}>
+              <h2 className="text-2xl md:text-4xl mb-4 bg-gradient-to-r from-[#f3aacb] via-[#a3bffa] to-[#e6ebfc] bg-clip-text text-transparent drop-shadow-lg tracking-tight" style={{
+                fontFamily: '"Inter", sans-serif',
+                fontWeight: '800',
+                letterSpacing: '-0.04em',
+                lineHeight: '1.2em',
+                color: '#ffffff'
+              }}>
+                {t('dashboard.skills.title')}
+              </h2>
+              <p className="text-sm mb-4 opacity-80">
+                {t('dashboard.skills.subtitle')}
+              </p>
+              <fieldset disabled={!isProUser} className="space-y-3">
+                {PERSONA_SKILL_KEYS.map((key) => (
+                  <label
+                    key={key}
+                    className={`flex items-start gap-3 ${isProUser ? 'cursor-pointer' : 'cursor-not-allowed'}`}
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-1 h-4 w-4 accent-blue-500"
+                      checked={isProUser && normalizePersonaSkills(personality.skills)[key]}
+                      onChange={(e) =>
+                        setPersonality((prev) => ({
+                          ...prev,
+                          skills: { ...normalizePersonaSkills(prev.skills), [key]: e.target.checked },
+                        }))
+                      }
+                    />
+                    <span>
+                      <span className="block font-semibold">{t(`dashboard.skills.${key}.name`)}</span>
+                      <span className="block text-sm opacity-80">{t(`dashboard.skills.${key}.description`)}</span>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+            </div>
           </div>
           </>
           )}
