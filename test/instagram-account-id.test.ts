@@ -89,6 +89,7 @@ test('instagram account id', { skip }, async (t) => {
     accessToken: string;
     me: (requestUrl: string) => Response;
     exchange?: (requestUrl: string) => Response;
+    login?: () => Response;
   }): Promise<{ location: URL; calls: string[]; logs: string[] }> {
     const nonce = generateOAuthNonce();
     const state = await signOAuthState({ flow: 'instagram_login', userId: ownerId, nonce }, 'test-state-secret');
@@ -99,6 +100,7 @@ test('instagram account id', { skip }, async (t) => {
       const url = new URL(String(input));
       calls.push(`${init?.method ?? 'GET'} ${url.origin}${url.pathname}`);
       if (url.origin + url.pathname === 'https://api.instagram.com/oauth/access_token') {
+        if (stub.login) return stub.login();
         return Response.json({
           access_token: stub.accessToken,
           user_id: stub.tokenUserId,
@@ -203,6 +205,34 @@ test('instagram account id', { skip }, async (t) => {
     { name: 'user_id is a JSON number', me: () => Response.json({ user_id: numericId }) },
     { name: 'body is not JSON', me: () => new Response('<html>', { status: 200 }) },
   ];
+
+  const unusableLogins: Array<{ name: string; login: () => Response; expected: RegExp[] }> = [
+    {
+      name: 'JSON without a token',
+      login: () => Response.json({ error_type: 'OAuthException', code: 400, error_message: 'bad ' + secretToken }),
+      expected: [/'error_type', 'code', 'error_message'/, /errorType: 'OAuthException'/, /errorCode: 400/],
+    },
+    {
+      name: 'not JSON',
+      login: () => new Response('<html>' + secretToken, { headers: { 'content-type': 'text/html' } }),
+      expected: [/contentType: 'text\/html'/, /responseKeys: null/],
+    },
+  ];
+  for (const { name, login, expected } of unusableLogins) {
+    await t.test(`a login response without a token is described by its shape only: ${name}`, async () => {
+      const { location, logs } = await link({
+        tokenUserId: appScopedId,
+        accessToken: secretToken,
+        me: () => Response.json({ user_id: webhookId }),
+        login,
+      });
+      assert.equal(location.searchParams.get('instagramConnected'), 'false');
+      const line = logs.find((text) => text.includes('Instagram token exchange failed'));
+      assert.ok(line);
+      for (const pattern of expected) assert.match(line, pattern);
+      for (const text of [...logs, location.href]) assert.ok(!text.includes(secretToken));
+    });
+  }
 
   await t.test('link fails when the long-lived exchange fails', async () => {
     const before = await db

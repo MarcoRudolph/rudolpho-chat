@@ -378,9 +378,19 @@ async function handleCallback(request: NextRequest): Promise<NextResponse> {
         elapsedMs: Date.now() - tokenStartedAt,
       });
       if (!tokenResponse.ok || !normalizedToken.accessToken) {
+        // Meta can answer 200 without a token. Field names and codes only: a value may be the token
+        // or quote the code.
         console.error('Instagram token exchange failed', {
           traceId,
           status: tokenResponse.status,
+          contentType: tokenResponse.headers.get('content-type'),
+          responseKeys:
+            tokenPayload && typeof tokenPayload === 'object' ? Object.keys(tokenPayload).slice(0, 20) : null,
+          errorType:
+            typeof tokenData.error_type === 'string' && /^[A-Za-z]{1,40}$/.test(tokenData.error_type)
+              ? tokenData.error_type
+              : null,
+          errorCode: typeof tokenData.code === 'number' ? tokenData.code : null,
         });
         return NextResponse.redirect(
           new URL(
