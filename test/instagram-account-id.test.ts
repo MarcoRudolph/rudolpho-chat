@@ -14,14 +14,22 @@ import { inspect } from 'node:util';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { db } from '../src/drizzle';
-import { instagramConnections, instagramDmPending, instagramPromoAudit } from '../src/drizzle/schema/instagram';
+import {
+  instagramConnections,
+  instagramDmPending,
+  instagramMessages,
+  instagramPromoAudit,
+  instagramThreads,
+} from '../src/drizzle/schema/instagram';
 import { users } from '../src/drizzle/schema/users';
 import { GET } from '../src/app/api/instagram/callback/route';
 import { POST as processPending } from '../src/app/api/instagram/process-pending/route';
+import { POST as receiveWebhook } from '../src/app/api/instagram/webhook/route';
 import { refreshExpiringInstagramTokens } from '../src/lib/instagram/accessToken';
 import { isInstagramConnectionUsable } from '../src/lib/instagram/connectionStatus';
 import { processIncomingDm, type StoredMessageInput } from '../src/lib/instagram/dmPipeline';
 import { enqueueInstagramDm } from '../src/lib/instagram/dmQueue';
+import { computeInstagramWebhookSignature } from '../src/lib/instagram/webhookSignature';
 import { OAUTH_NONCE_COOKIE, generateOAuthNonce, signOAuthState } from '../src/lib/oauth/state';
 import { assertDisposableDatabase } from '../src/lib/testing/disposableDb';
 
@@ -566,5 +574,104 @@ test('instagram account id', { skip }, async (t) => {
       if (previousToken === undefined) delete process.env.INSTAGRAM_ACCESS_TOKEN;
       else process.env.INSTAGRAM_ACCESS_TOKEN = previousToken;
     }
+  });
+
+  /** Delivers one signed webhook request with one text DM per account ID. */
+  async function deliver(accountIds: string[]) {
+    const body = JSON.stringify({
+      object: 'instagram',
+      entry: accountIds.map((id) => ({
+        id,
+        messaging: [
+          {
+            sender: { id: 'follower' },
+            recipient: { id },
+            timestamp: Date.now(),
+            message: { mid: `hook_${id}`, text: 'hi' },
+          },
+        ],
+      })),
+    });
+    const signature = await computeInstagramWebhookSignature(body, 'secret');
+    let response: Response | undefined;
+    const warnings: unknown[][] = [];
+    const originalWarn = console.warn;
+    await captureLogs(async () => {
+      console.warn = (...args: unknown[]) => {
+        warnings.push(args);
+      };
+      response = await receiveWebhook(
+        new NextRequest('https://rudolpho-chat.de/api/instagram/webhook', {
+          method: 'POST',
+          body,
+          headers: { 'x-hub-signature-256': signature },
+        })
+      );
+    });
+    console.warn = originalWarn;
+    assert.ok(response);
+    return { status: response.status, body: (await response.json()) as Record<string, unknown>, warnings };
+  }
+
+  async function storedRows(id: string) {
+    const [threads, messages, jobs] = await Promise.all([
+      db.select().from(instagramThreads).where(eq(instagramThreads.igAccountId, id)),
+      db.select().from(instagramMessages).where(eq(instagramMessages.igAccountId, id)),
+      db.select().from(instagramDmPending).where(eq(instagramDmPending.igAccountId, id)),
+    ]);
+    return { threads: threads.length, messages: messages.length, jobs: jobs.length };
+  }
+
+  async function deleteStoredRows(id: string) {
+    await db.delete(instagramDmPending).where(eq(instagramDmPending.igAccountId, id));
+    await db.delete(instagramMessages).where(eq(instagramMessages.igAccountId, id));
+    await db.delete(instagramThreads).where(eq(instagramThreads.igAccountId, id));
+  }
+
+  await t.test('webhook: an unlinked account is acknowledged and nothing is stored', async () => {
+    const unlinked = `666${run}`;
+    try {
+      const { status, body, warnings } = await deliver([unlinked]);
+      assert.equal(status, 200);
+      assert.equal(body.received, true);
+      assert.equal(body.stored, 0);
+      assert.equal(body.storeErrors, 0);
+      assert.deepEqual(await storedRows(unlinked), { threads: 0, messages: 0, jobs: 0 });
+      assert.equal(warnings.length, 1);
+      assert.ok(inspect(warnings[0]).includes(unlinked));
+    } finally {
+      await deleteStoredRows(unlinked);
+    }
+  });
+
+  await t.test('webhook: a mixed batch stores and queues only the linked account', async () => {
+    const unlinked = `667${run}`;
+    await withConnections([{ tokenExpiresAt: inDays(50) }], async ([linked]) => {
+      try {
+        const { status, body, warnings } = await deliver([unlinked, linked!]);
+        assert.equal(status, 200);
+        assert.equal(body.stored, 1);
+        assert.equal(body.enqueued, 1);
+        assert.deepEqual(await storedRows(linked!), { threads: 1, messages: 1, jobs: 1 });
+        assert.deepEqual(await storedRows(unlinked), { threads: 0, messages: 0, jobs: 0 });
+        assert.equal(warnings.length, 1);
+      } finally {
+        await deleteStoredRows(linked!);
+        await deleteStoredRows(unlinked);
+      }
+    });
+  });
+
+  await t.test('webhook: a disconnected account still counts as linked', async () => {
+    await withConnections([{ status: 'disconnected', accessToken: null }], async ([id]) => {
+      try {
+        const { status, body, warnings } = await deliver([id!]);
+        assert.equal(status, 200);
+        assert.equal(body.stored, 1);
+        assert.equal(warnings.length, 0);
+      } finally {
+        await deleteStoredRows(id!);
+      }
+    });
   });
 });

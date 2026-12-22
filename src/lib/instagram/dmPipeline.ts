@@ -107,7 +107,7 @@ function logDmDebug(event: string, details: Record<string, unknown>) {
   console.log(`[dmPipeline] ${event}`, details);
 }
 
-async function getConnectionByAccountId(igAccountId: string): Promise<ConnectionRecord | null> {
+export async function getConnectionByAccountId(igAccountId: string): Promise<ConnectionRecord | null> {
   const rows = await db
     .select({
       igAccountId: instagramConnections.igAccountId,

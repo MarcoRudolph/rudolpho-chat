@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { enqueueInstagramDm } from '@/lib/instagram/dmQueue';
-import { recordInstagramMessage, type StoredMessageInput } from '@/lib/instagram/dmPipeline';
+import {
+  getConnectionByAccountId,
+  recordInstagramMessage,
+  type StoredMessageInput,
+} from '@/lib/instagram/dmPipeline';
+import { describeDbError } from '@/lib/db/describeDbError';
 import { verifyInstagramWebhookChallenge } from '@/lib/instagram/webhookVerify';
 import { resolveInstagramAppSecret, verifyInstagramWebhookSignature } from '@/lib/instagram/webhookSignature';
 
@@ -156,8 +161,11 @@ export async function GET(request: NextRequest) {
 }
 
 /**
- * Receives Instagram webhook events after subscription is verified.
- * For now, this route acknowledges receipt and logs minimal metadata.
+ * Receives signed Instagram webhook events, stores them and queues incoming DMs for a reply.
+ *
+ * 200: every event was stored, was a duplicate, or belongs to an account nobody linked (dropped:
+ *      a redelivery could not succeed either, and repeated failures can cost the subscription).
+ * 503: the database failed, so Meta must redeliver.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -218,6 +226,25 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const linkedAccountIds = new Set<string>();
+    const unlinkedAccountIds = new Set<string>();
+    try {
+      for (const igAccountId of new Set(events.map((event) => event.igAccountId))) {
+        const connection = await getConnectionByAccountId(igAccountId);
+        (connection ? linkedAccountIds : unlinkedAccountIds).add(igAccountId);
+      }
+    } catch (error) {
+      console.error('Instagram webhook could not look up linked accounts', { errors: describeDbError(error) });
+      return NextResponse.json({ received: false }, { status: 503 });
+    }
+    const linkedEvents = events.filter((event) => linkedAccountIds.has(event.igAccountId));
+    if (unlinkedAccountIds.size > 0) {
+      console.warn('Instagram webhook dropped events for unlinked accounts', {
+        igAccountIds: [...unlinkedAccountIds],
+        droppedCount: events.length - linkedEvents.length,
+      });
+    }
+
     let storedCount = 0;
     let duplicateCount = 0;
     let storeErrorCount = 0;
@@ -225,7 +252,7 @@ export async function POST(request: NextRequest) {
     let enqueueErrorCount = 0;
     const storeFailures: Array<{ platformMessageId: string; igAccountId: string; threadKey: string; error?: string }> = [];
 
-    for (const event of events) {
+    for (const event of linkedEvents) {
       const { inserted, threadState, reason, errorMessage } = await recordInstagramMessage(event);
       if (inserted) {
         storedCount += 1;
