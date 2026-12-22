@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "next lint",
     "lint:check": "eslint src test --max-warnings=0",
-    "test": "tsx --test src/lib/**/*.test.ts src/app/api/auth/callback/route.test.ts src/app/api/instagram/auth/route.test.ts src/app/api/instagram/callback/route.test.ts src/app/api/instagram/status/route.test.ts src/app/api/instagram/webhook/route.test.ts",
+    "test": "tsx --test src/lib/**/*.test.ts src/app/api/auth/callback/route.test.ts src/app/api/instagram/auth/route.test.ts src/app/api/instagram/callback/route.test.ts src/app/api/instagram/status/route.test.ts src/app/api/instagram/webhook/route.test.ts src/app/api/edit-persona/route.test.ts",
     "test:instagram": "tsx --test src/lib/instagram/*.test.ts",
     "test:instagram:parallel": "tsx --test test/instagram-webhook-parallel.test.ts",
     "test:billing": "tsx --test src/lib/billing/*.test.ts",
