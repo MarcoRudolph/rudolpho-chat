@@ -7,23 +7,44 @@ import * as schema from "./schema";
 
 type DrizzleDb = ReturnType<typeof drizzle<typeof schema>>;
 
-export function resolvePostgresUrl(): string | null {
+export type DatabaseSource = "hyperdrive" | "env" | "binding";
+
+/**
+ * Hyperdrive comes first: the Worker flag `nodejs_compat_populate_process_env` also fills
+ * `process.env.POSTGRES_URL`, so checking that first would never reach the binding.
+ */
+export function resolveDatabase(): { url: string; source: DatabaseSource } | null {
+  const bindings = currentBindings();
+
+  const hyperdriveUrl = (bindings?.HYPERDRIVE as { connectionString?: unknown } | undefined)?.connectionString;
+  if (typeof hyperdriveUrl === "string" && hyperdriveUrl.length > 0) {
+    return { url: hyperdriveUrl, source: "hyperdrive" };
+  }
+
   if (process.env.POSTGRES_URL) {
-    return process.env.POSTGRES_URL;
+    return { url: process.env.POSTGRES_URL, source: "env" };
   }
 
   // In Cloudflare Workers, vars can come from bindings rather than process.env.
-  try {
-    const context = getCloudflareContext();
-    const bindingValue = (context.env as Record<string, unknown> | undefined)?.POSTGRES_URL;
-    if (typeof bindingValue === "string" && bindingValue.length > 0) {
-      return bindingValue;
-    }
-  } catch {
-    // No runtime context available (e.g. during build time).
+  const bindingUrl = bindings?.POSTGRES_URL;
+  if (typeof bindingUrl === "string" && bindingUrl.length > 0) {
+    return { url: bindingUrl, source: "binding" };
   }
 
   return null;
+}
+
+function currentBindings(): Record<string, unknown> | undefined {
+  try {
+    return getCloudflareContext().env as Record<string, unknown> | undefined;
+  } catch {
+    // No runtime context available (e.g. during build time).
+    return undefined;
+  }
+}
+
+export function resolvePostgresUrl(): string | null {
+  return resolveDatabase()?.url ?? null;
 }
 
 /**

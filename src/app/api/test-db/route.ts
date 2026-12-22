@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { sql } from 'drizzle-orm';
-import { db, hasPostgresUrlConfig } from '@/drizzle';
+import { db, resolveDatabase } from '@/drizzle';
 import { requireInternalApiKey } from '@/lib/security/internalApiAuth';
 
 export const runtime = 'nodejs';
@@ -12,7 +12,8 @@ export async function GET(request: Request) {
   });
   if (authError) return authError;
 
-  const hasPostgresUrl = hasPostgresUrlConfig();
+  const databaseSource = resolveDatabase()?.source ?? null;
+  const hasPostgresUrl = databaseSource !== null;
 
   try {
     const connectivityProbe = await db.execute(sql`select 1 as ok`);
@@ -74,6 +75,7 @@ export async function GET(request: Request) {
       success: true,
       runtime: 'drizzle',
       hasPostgresUrl,
+      databaseSource,
       isConnected,
       hasInstagramTable,
       hasInstagramUniqueIndex,
@@ -86,6 +88,7 @@ export async function GET(request: Request) {
         success: false,
         runtime: 'drizzle',
         hasPostgresUrl,
+        databaseSource,
         isConnected: false,
         error: 'Database error',
         details: error instanceof Error ? error.message : String(error),
