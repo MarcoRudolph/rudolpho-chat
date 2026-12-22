@@ -12,12 +12,12 @@ import { deliverOutboundReply } from '@/lib/outbound/outboundReplies';
 import { isDmAutorespondEnabled } from '@/lib/autorespond/settings';
 import { decideProductLink } from '@/lib/instagram/productLinkDecision';
 import {
-  buildSystemPrompt,
   generateAiReply,
   getActivePersonaForUser,
   getDelayBoundsFromPersona,
+  prepareReplyInputs,
 } from '@/lib/persona/personaAi';
-import { resolveActiveSkills } from '@/lib/persona/personaSkills';
+import { type HistoryRow } from '@/lib/persona/personaSkills';
 import { getUserPlan } from '@/lib/subscription';
 import { gramjsFindOutgoingMessage, gramjsSendMessageAsUser, newTelegramRandomId } from './gramjsUserClient';
 import { classifyTelegramSendError } from './sendMessageResult';
@@ -212,32 +212,19 @@ export async function recordTelegramMessage(message: TelegramStoredMessageInput)
 async function getRecentTelegramThreadMessages(
   userId: string,
   threadKey: string,
-  excludePlatformMessageId: string
-): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
-  const rows = await db
+  limit: number
+): Promise<HistoryRow[]> {
+  return db
     .select({
       platformMessageId: telegramMessages.platformMessageId,
       direction: telegramMessages.direction,
       messageText: telegramMessages.messageText,
+      sentAt: telegramMessages.sentAt,
     })
     .from(telegramMessages)
     .where(and(eq(telegramMessages.userId, userId), eq(telegramMessages.threadKey, threadKey)))
     .orderBy(desc(telegramMessages.sentAt))
-    .limit(20);
-
-  return rows
-    .filter(
-      (row) =>
-        row.platformMessageId !== excludePlatformMessageId &&
-        typeof row.messageText === 'string' &&
-        row.messageText.trim().length > 0 &&
-        (row.direction === 'incoming' || row.direction === 'outgoing')
-    )
-    .reverse()
-    .map((row) => ({
-      role: row.direction === 'incoming' ? 'user' : 'assistant',
-      content: row.messageText as string,
-    }));
+    .limit(limit);
 }
 
 async function setTelegramThreadPromoState(userId: string, threadKey: string, platformMessageId: string) {
@@ -290,15 +277,19 @@ export async function processIncomingTelegram(input: TelegramOrchestrationInput)
         : 'Do not include product links unless explicitly asked in the current message.'
       : 'Do not include product links unless explicitly asked in the current message.';
 
-  const history = await getRecentTelegramThreadMessages(
-    inboundMessage.userId,
-    inboundMessage.threadKey,
-    inboundMessage.platformMessageId
-  );
-
   const subscriptionPlan = normalizePlan(await getUserPlan(inboundMessage.userId));
   const maxReplyChars = getPersonaReplyMaxChars(subscriptionPlan);
-  const activeSkills = resolveActiveSkills(persona.skills, subscriptionPlan);
+
+  const replyInputs = await prepareReplyInputs({
+    persona,
+    plan: subscriptionPlan,
+    surface: 'telegram',
+    promoInstruction,
+    currentMessageId: inboundMessage.platformMessageId,
+    now: new Date(),
+    loadNewestRows: (limit) =>
+      getRecentTelegramThreadMessages(inboundMessage.userId, inboundMessage.threadKey, limit),
+  });
 
   const userId = inboundMessage.userId;
   type PromoState = { shouldSendPromo: boolean };
@@ -321,8 +312,8 @@ export async function processIncomingTelegram(input: TelegramOrchestrationInput)
       if (!affordability.allowed) return null;
 
       const aiReply = await generateAiReply(
-        buildSystemPrompt(persona, promoInstruction, 'telegram', activeSkills),
-        history,
+        replyInputs.systemPrompt,
+        replyInputs.history,
         inboundMessage.messageText as string,
         { maxReplyChars }
       );
