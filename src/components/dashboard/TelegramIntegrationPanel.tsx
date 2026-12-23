@@ -59,7 +59,7 @@ export function TelegramIntegrationPanel({
 
   if (!userId.trim()) {
     return (
-      <p className="mt-4 max-w-md text-sm text-white/75">{t('dashboard.telegramLoginRequired')}</p>
+      <p className="mx-auto mt-4 max-w-md text-sm text-white/75">{t('dashboard.telegramLoginRequired')}</p>
     );
   }
 
@@ -133,7 +133,7 @@ export function TelegramIntegrationPanel({
   };
 
   return (
-    <div className="mt-4 max-w-md">
+    <div className="mx-auto mt-4 max-w-md">
       <Card className="border-white/20 bg-white/10 text-white shadow-none backdrop-blur-md">
         <CardHeader className="pb-2">
           <CardTitle className="text-lg text-white">
