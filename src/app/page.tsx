@@ -6,12 +6,14 @@ import {
   Dialog,
   DialogTrigger,
   DialogContent,
+  DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog';
 import AuthForm from '@/components/auth/AuthForm';
 import CookieBanner from '@/components/CookieBanner';
 import Footer from '@/components/Footer';
 import LanguageSwitcher from '@/components/LanguageSwitcher';
+import PricingPlans from '@/components/PricingPlans';
 import { locales } from '@/config/i18n';
 import type { Locale } from '@/config/i18n';
 import { useI18n } from '@/hooks/useI18n';
@@ -34,7 +36,7 @@ export default function LandingPage() {
       referrer: typeof document !== 'undefined' ? document.referrer || '(none)' : null,
     });
   }, []);
-  const { t, tList } = useI18n(currentLocale);
+  const { t, tList, tCommon } = useI18n(currentLocale);
 
   useEffect(() => {
     let mounted = true;
@@ -172,65 +174,19 @@ export default function LandingPage() {
                 {t('landing.pricing.button')}
               </button>
             </DialogTrigger>
-            <DialogContent className="bg-white dark:bg-[#232946] border-2 border-[#f3aacb]/20 shadow-2xl max-w-md [&>button]:text-white [&>button]:hover:text-gray-200 [&>button]:bg-[#334269] [&>button]:hover:bg-[#334269]/80 [&>button]:rounded-full [&>button]:p-2 [&>button]:transition-all [&>button]:duration-200">
-              <DialogTitle className="text-center mb-6 text-2xl font-bold text-[#334269] dark:text-white">
-                {t('landing.pricing.dialogTitle')}
-              </DialogTitle>
-              <div className="space-y-6">
-                {/* Free Plan */}
-                <div className="bg-gradient-to-br from-gray-50 to-gray-100 dark:from-[#2a2f4c] dark:to-[#232946] rounded-xl p-6 shadow-lg border border-gray-200 dark:border-[#334269]/30 hover:shadow-xl transition-all duration-300">
-                  <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-xl font-bold text-[#334269] dark:text-white">{t('landing.pricing.freePlan')}</h3>
-                    <span className="text-sm font-medium text-green-600 dark:text-green-400 bg-green-100 dark:bg-green-900/30 px-3 py-1 rounded-full">
-                      {t('landing.pricing.free')}
-                    </span>
-                  </div>
-                  <p className="text-sm text-gray-600 dark:text-gray-300 mb-4">
-                    {t('landing.pricing.freeDescription')}
-                  </p>
-                  <ul className="space-y-2 text-sm text-gray-600 dark:text-gray-300">
-                    <li className="flex items-center">
-                      <span className="w-2 h-2 bg-green-500 rounded-full mr-3"></span>
-                      {t('landing.pricing.freeFeature1')}
-                    </li>
-                    <li className="flex items-center">
-                      <span className="w-2 h-2 bg-green-500 rounded-full mr-3"></span>
-                      {t('landing.pricing.freeFeature2')}
-                    </li>
-                  </ul>
-                </div>
-
-                {/* Pro Plan */}
-                <div className="bg-gradient-to-br from-[#f3aacb] to-[#e6a3c4] rounded-xl p-6 shadow-lg border-2 border-[#f3aacb] hover:shadow-xl transition-all duration-300 relative overflow-hidden">
-                  <div className="absolute top-0 right-0 bg-[#334269] text-white text-xs font-bold px-3 py-1 rounded-bl-lg">
-                    {t('landing.pricing.popular')}
-                  </div>
-                  <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-xl font-bold text-[#334269]">{t('landing.pricing.proPlan')}</h3>
-                    <span className="text-lg font-bold text-[#334269]">{t('landing.pricing.proPrice')}</span>
-                  </div>
-                  <p className="text-sm text-[#334269]/80 mb-4">
-                    {t('landing.pricing.proDescription')}
-                  </p>
-                  <ul className="space-y-2 text-sm text-[#334269]/80">
-                    <li className="flex items-center">
-                      <span className="w-2 h-2 bg-[#334269] rounded-full mr-3"></span>
-                      {t('landing.pricing.proFeature1')}
-                    </li>
-                    <li className="flex items-center">
-                      <span className="w-2 h-2 bg-[#334269] rounded-full mr-3"></span>
-                      {t('landing.pricing.proFeature2')}
-                    </li>
-                    <li className="flex items-center">
-                      <span className="w-2 h-2 bg-[#334269] rounded-full mr-3"></span>
-                      {t('landing.pricing.proFeature3')}
-                    </li>
-                    <li className="flex items-center">
-                      <span className="w-2 h-2 bg-[#334269] rounded-full mr-3"></span>
-                      {t('landing.pricing.proFeature4')}
-                    </li>
-                  </ul>
-                </div>
+            <DialogContent
+              closeLabel={tCommon('close')}
+              className="w-[calc(100%-2rem)] max-w-6xl overflow-hidden rounded-2xl sm:rounded-2xl border-white/10 bg-gradient-to-b from-[#15192a] via-[#232946] to-[#334269] p-0 shadow-2xl [&>button]:rounded-full [&>button]:bg-[#334269] [&>button]:p-2 [&>button]:text-white [&>button]:opacity-100 [&>button]:hover:bg-[#3f5180]"
+            >
+              {/* The content scrolls, not the dialog: the close button stays visible. */}
+              <div tabIndex={0} className="max-h-[90dvh] overflow-y-auto p-6 outline-none md:p-8">
+                <DialogTitle className="px-10 pb-1 text-center text-2xl md:text-4xl font-extrabold tracking-tight bg-gradient-to-r from-[#f3aacb] via-[#a3bffa] to-[#e6ebfc] bg-clip-text text-transparent">
+                  {t('landing.pricing.dialogTitle')}
+                </DialogTitle>
+                <DialogDescription className="mt-3 mb-8 text-center text-base text-white/80">
+                  {t('pricingPage.subtitle')}
+                </DialogDescription>
+                <PricingPlans locale={currentLocale} />
               </div>
             </DialogContent>
           </Dialog>

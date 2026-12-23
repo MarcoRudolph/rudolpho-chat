@@ -31,6 +31,7 @@ This file is for future agents and maintainers. It is the fastest context handof
   - Instagram: webhook verify token + app secret + IG access-token flow vars.
   - Telegram MTProto: `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_SECRET`.
   - Pending processors: `INSTAGRAM_CRON_SECRET` / `TELEGRAM_CRON_SECRET` / `CRON_SECRET`.
+  - E-mail: `RESEND_API_KEY`, `SENDER_EMAIL` (credit notice, see below).
 - Route handlers use `runtime = 'nodejs'`; do not convert critical API routes to edge without redesigning DB/network access.
 
 ## Key Learnings (Operational)
@@ -75,6 +76,15 @@ This file is for future agents and maintainers. It is the fastest context handof
 - `conversationContext` reads up to 100 messages: the 20 newest always, older ones while they are within 14 days and 12,000 characters of history text.
 - The dashboard panel is in `src/app/dashboard/page.tsx` under the System Prompt card. `/api/edit-persona` replaces `personas.data`; the one key it keeps when the client sends none is `skills` (`keepStoredSkills`). Anything else stored there must be sent by the dashboard on every save.
 - Rollback: revert the feature commits, but keep the commit that changes `/api/edit-persona` and the two `personaSkills.ts` commits before it, so a save from the old dashboard does not erase a stored choice. `wrangler rollback` restores the old route as well: once a paid account exists, record the choices first (`select id, "userId", data->'skills' from personas where data ? 'skills'`).
+
+## Credit Notice E-Mail
+
+- Users get an e-mail when credits run low (`low`: at most 10 % left) and when they no longer suffice for a reply (`empty`). Code: `src/lib/billing/creditNotice.ts`, called after `deliverOutboundReply` in both pipelines. It never throws, so a failed notice does not change the DM job.
+- A reply refused for its real price counts as `empty` at any balance (`outbound_replies.usage` against the current cycle).
+- Each stage goes out at most once per billing cycle. The claim is a row in `billing_ledger`: event `credit_notice`, 0 credits, `platform_message_id` = `credit_notice:<stage>:<cycleId>`. `metadata.status` is `sending` (result open, retried by a DM after the 120 s lease), `sent`, or `uncertain` (still open after 23 hours, never sent again). Delete the row to allow a notice again.
+- Sent through Resend's REST API (`src/lib/email/sendEmail.ts`) with `RESEND_API_KEY`. Sender is `info@rudolpho-ai.de`. Until `rudolpho-ai.de` is verified at Resend, the first request gets a 403 and the e-mail goes out from `SENDER_EMAIL`; after verification this switches by itself.
+- Log lines: `[credit-notice] failed` (user id, stage, kind, reason) and `[email] sender … rejected`. Never log the address, the content, the key or Resend's `message`.
+- Texts: `creditNotice` in the six files of `src/messages`. Layout: `src/lib/email/creditNoticeEmail.ts`.
 
 ## Telegram MTProto Worker (Critical)
 

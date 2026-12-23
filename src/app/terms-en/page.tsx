@@ -1,3 +1,5 @@
+import enMessages from '@/messages/en.json';
+
 export default function TermsOfServiceEn() {
 
   return (
@@ -93,18 +95,17 @@ export default function TermsOfServiceEn() {
         <h3 className="text-xl font-semibold">5.1 Free Usage</h3>
         <p>We offer a free plan with limited features:</p>
         <ul className="list-disc pl-6 space-y-2">
-          <li>20 automated messages per month</li>
-          <li>Basic persona creation</li>
-          <li>Standard response templates</li>
+          {enMessages.terms.accounts.free.items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
         </ul>
 
         <h3 className="text-xl font-semibold">5.2 Pro Subscription</h3>
         <p>Our Pro plan offers enhanced features:</p>
         <ul className="list-disc pl-6 space-y-2">
-          <li>Unlimited automated messages</li>
-          <li>Enhanced AI responses</li>
-          <li>Priority support</li>
-          <li>Custom persona creation</li>
+          {enMessages.terms.accounts.pro.items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
         </ul>
         <p><strong>Price: €10 per month, cancelable at any time</strong></p>
       </section>

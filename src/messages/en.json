@@ -252,19 +252,9 @@
     "pricing": {
       "button": "Pricing",
       "dialogTitle": "Choose Your Plan",
-      "freePlan": "Free Plan",
-      "free": "Free",
-      "freeDescription": "20 automated messages in direct messages or comments.",
-      "freeFeature1": "Basic automation",
-      "freeFeature2": "Standard response templates",
       "popular": "POPULAR",
-      "proPlan": "Pro Plan",
-      "proPrice": "10€/month",
-      "proDescription": "Unlimited messages for one Instagram account.",
-      "proFeature1": "Unlimited automation",
       "proFeature2": "Advanced AI responses",
-      "proFeature3": "Priority support",
-      "proFeature4": "Custom AI-Chatbot creation"
+      "proFeature3": "Priority support"
     },
     "howItWorks": {
       "title": "How it works",
@@ -306,6 +296,52 @@
         }
       }
     }
+  },
+  "pricingPage": {
+    "title": "Let the bot do the chat for you",
+    "subtitle": "Pick the plan that matches your message volume.",
+    "pricePerMonth": "{price} / month",
+    "planNames": { "free": "Free", "pro": "Pro", "max": "Max" },
+    "volumeFree": "Free of charge, your AI chatbot sends about {replies} messages a month. That is around {perDay} a day.",
+    "features": {
+      "credits": "{credits} credits per month",
+      "replyLength": "Replies of up to {chars} characters",
+      "chatbot": "Create your own AI chatbot"
+    },
+    "volume": "For {price} a month, your AI chatbot sends about {replies} messages. That is around {perDay} a day.",
+    "estimateNote": "Estimate based on {credits} credits per message. Long conversations use more credits per message, and creating personas uses credits too.",
+    "freeCta": "Start for free",
+    "upgradeCta": "Upgrade to {plan}",
+    "redirecting": "Redirecting...",
+    "checkoutError": "Could not start checkout. Please try again."
+  },
+  "creditNotice": {
+    "fallbackName": "Your AI chatbot",
+    "greeting": "Hi,",
+    "low": {
+      "subject": "{persona} is running low on credits",
+      "preheader": "About {replies} replies left before the break.",
+      "title": "{persona} is running out of steam",
+      "body": "{persona} has been busy and has used almost all credits. The balance is enough for about {replies} more replies.",
+      "hint": "A little nudge from you is all it takes to keep your followers getting answers."
+    },
+    "empty": {
+      "subject": "{persona} does not have enough credits to reply",
+      "preheader": "New messages may go unanswered right now.",
+      "title": "{persona} needs new credits",
+      "body": "{persona} no longer has enough credits to reply reliably. New messages may therefore go unanswered.",
+      "hint": "It is worth checking your inbox yourself: messages left open for lack of credits will not be answered automatically later."
+    },
+    "creditsLabel": "Credits left",
+    "creditsValue": "{credits} of {total}",
+    "renewal": "New credits arrive on {date}.",
+    "ctaUpgrade": "Upgrade plan",
+    "ctaDashboard": "Go to dashboard",
+    "signoff": "Best wishes",
+    "team": "Your rudolpho-chat team",
+    "reason": "You are receiving this e-mail because your AI chatbot on rudolpho-chat answers messages for you.",
+    "imprint": "Imprint",
+    "privacy": "Privacy"
   },
   "footer": {
     "tagline": "AI-powered automation for your Instagram interactions. Let the bot do the work for you.",
@@ -414,7 +450,7 @@
         "title": "5.1 Free Use",
         "content": "We offer a free plan with limited features:",
         "items": [
-          "20 automated messages per month",
+          "300 credits per month for automated messages",
           "Basic persona creation",
           "Standard response templates"
         ]
@@ -423,7 +459,7 @@
         "title": "5.2 Pro Subscription",
         "content": "Our Pro plan offers extended features:",
         "items": [
-          "Unlimited automated messages",
+          "5,000 credits per month for automated messages",
           "Enhanced AI responses",
           "Priority support",
           "Custom persona creation"

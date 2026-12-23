@@ -252,19 +252,9 @@
     "pricing": {
       "button": "Preise",
       "dialogTitle": "Wähle deinen Plan",
-      "freePlan": "Kostenloser Plan",
-      "free": "Kostenlos",
-      "freeDescription": "20 automatisierte Nachrichten in Direktnachrichten oder Kommentaren.",
-      "freeFeature1": "Basis-Automatisierung",
-      "freeFeature2": "Standard-Antwortvorlagen",
       "popular": "BELIEBT",
-      "proPlan": "Pro-Plan",
-      "proPrice": "10€/Monat",
-      "proDescription": "Unbegrenzte Nachrichten für ein Instagram-Konto.",
-      "proFeature1": "Unbegrenzte Automatisierung",
       "proFeature2": "Erweiterte KI-Antworten",
-      "proFeature3": "Prioritäts-Support",
-      "proFeature4": "Individuelle AI-Chatbot-Erstellung"
+      "proFeature3": "Prioritäts-Support"
     },
     "howItWorks": {
       "title": "Wie es funktioniert",
@@ -306,6 +296,52 @@
         }
       }
     }
+  },
+  "pricingPage": {
+    "title": "Lass den Bot für dich chatten",
+    "subtitle": "Wähle den Plan, der zu deinem Nachrichtenvolumen passt.",
+    "pricePerMonth": "{price} / Monat",
+    "planNames": { "free": "Kostenlos", "pro": "Pro", "max": "Max" },
+    "volumeFree": "Kostenlos verschickt dein AI-Chatbot etwa {replies} Nachrichten im Monat. Das sind rund {perDay} pro Tag.",
+    "features": {
+      "credits": "{credits} Credits pro Monat",
+      "replyLength": "Antworten mit bis zu {chars} Zeichen",
+      "chatbot": "Eigenen AI-Chatbot erstellen"
+    },
+    "volume": "Für {price} im Monat verschickt dein AI-Chatbot etwa {replies} Nachrichten. Das sind rund {perDay} pro Tag.",
+    "estimateNote": "Schätzung mit {credits} Credits pro Nachricht. Lange Unterhaltungen verbrauchen mehr Credits pro Nachricht, und auch das Erstellen von Personas verbraucht Credits.",
+    "freeCta": "Kostenlos starten",
+    "upgradeCta": "Upgrade auf {plan}",
+    "redirecting": "Weiterleitung...",
+    "checkoutError": "Der Bezahlvorgang konnte nicht gestartet werden. Bitte versuche es erneut."
+  },
+  "creditNotice": {
+    "fallbackName": "Dein AI-Chatbot",
+    "greeting": "Hallo,",
+    "low": {
+      "subject": "{persona} hat bald keine Credits mehr",
+      "preheader": "Noch etwa {replies} Antworten, dann ist Pause.",
+      "title": "{persona} geht bald die Puste aus",
+      "body": "{persona} war fleißig und hat fast alle Credits verbraucht. Das Guthaben reicht noch für etwa {replies} Antworten.",
+      "hint": "Ein kleiner Schubs von dir genügt, damit deine Follower auch danach eine Antwort bekommen."
+    },
+    "empty": {
+      "subject": "{persona} hat nicht mehr genug Credits zum Antworten",
+      "preheader": "Neue Nachrichten können gerade unbeantwortet bleiben.",
+      "title": "{persona} braucht neue Credits",
+      "body": "{persona} hat nicht mehr genug Credits, um zuverlässig zu antworten. Neue Nachrichten können deshalb unbeantwortet bleiben.",
+      "hint": "Schau am besten selbst kurz in dein Postfach: Nachrichten, die wegen fehlender Credits offen bleiben, werden auch später nicht automatisch beantwortet."
+    },
+    "creditsLabel": "Verbleibende Credits",
+    "creditsValue": "{credits} von {total}",
+    "renewal": "Neue Credits gibt es am {date}.",
+    "ctaUpgrade": "Plan upgraden",
+    "ctaDashboard": "Zum Dashboard",
+    "signoff": "Viele Grüße",
+    "team": "Dein rudolpho-chat Team",
+    "reason": "Du bekommst diese E-Mail, weil dein AI-Chatbot auf rudolpho-chat Nachrichten für dich beantwortet.",
+    "imprint": "Impressum",
+    "privacy": "Datenschutz"
   },
   "footer": {
     "tagline": "KI-gestützte Automatisierung für Ihre Instagram-Interaktionen. Lassen Sie den Bot die Arbeit für Sie erledigen.",
@@ -414,7 +450,7 @@
         "title": "5.1 Kostenlose Nutzung",
         "content": "Wir bieten einen kostenlosen Plan mit begrenzten Funktionen an:",
         "items": [
-          "20 automatisierte Nachrichten pro Monat",
+          "300 Credits pro Monat für automatisierte Nachrichten",
           "Grundlegende Persona-Erstellung",
           "Standard-Antwortvorlagen"
         ]
@@ -423,7 +459,7 @@
         "title": "5.2 Pro-Abonnement",
         "content": "Unser Pro-Plan bietet erweiterte Funktionen:",
         "items": [
-          "Unbegrenzte automatisierte Nachrichten",
+          "5.000 Credits pro Monat für automatisierte Nachrichten",
           "Erweiterte KI-Antworten",
           "Prioritäts-Support",
           "Benutzerdefinierte Persona-Erstellung"

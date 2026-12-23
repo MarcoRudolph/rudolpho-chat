@@ -7,6 +7,7 @@ import {
   telegramUserSessions,
 } from '@/drizzle/schema/telegram';
 import { getPersonaReplyMaxChars, normalizePlan } from '@/lib/billing/plans';
+import { sendCreditNoticeIfNeeded } from '@/lib/billing/creditNotice';
 import { canAffordEstimatedMessage } from '@/lib/billing/service';
 import { deliverOutboundReply } from '@/lib/outbound/outboundReplies';
 import { isDmAutorespondEnabled } from '@/lib/autorespond/settings';
@@ -295,7 +296,7 @@ export async function processIncomingTelegram(input: TelegramOrchestrationInput)
   type PromoState = { shouldSendPromo: boolean };
 
   // Review #11: stage → debit → send with reconcile; see lib/outbound/outboundReplies.
-  await deliverOutboundReply({
+  const outcome = await deliverOutboundReply({
     platform: 'telegram',
     sourceMessageId: inboundMessage.platformMessageId,
     // Fixed random_id per reply: Telegram rejects a second send of the same reply.
@@ -403,5 +404,13 @@ export async function processIncomingTelegram(input: TelegramOrchestrationInput)
         await setTelegramThreadPromoState(row.userId, row.threadKey, outPlatformId);
       }
     },
+  });
+
+  await sendCreditNoticeIfNeeded({
+    userId,
+    personaName: persona.personality?.name,
+    outcome,
+    platform: 'telegram',
+    sourceMessageId: inboundMessage.platformMessageId,
   });
 }

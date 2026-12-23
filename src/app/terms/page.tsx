@@ -1,3 +1,5 @@
+import deMessages from '@/messages/de.json';
+
 export default function TermsOfService() {
 
   return (
@@ -99,18 +101,17 @@ export default function TermsOfService() {
         <h3 className="text-xl font-semibold">5.1 Kostenlose Nutzung</h3>
         <p>Wir bieten einen kostenlosen Plan mit begrenzten Funktionen an:</p>
         <ul className="list-disc pl-6 space-y-2">
-          <li>20 automatisierte Nachrichten pro Monat</li>
-          <li>Grundlegende Persona-Erstellung</li>
-          <li>Standard-Antwortvorlagen</li>
+          {deMessages.terms.accounts.free.items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
         </ul>
 
         <h3 className="text-xl font-semibold">5.2 Pro-Abonnement</h3>
         <p>Unser Pro-Plan bietet erweiterte Funktionen:</p>
         <ul className="list-disc pl-6 space-y-2">
-          <li>Unbegrenzte automatisierte Nachrichten</li>
-          <li>Erweiterte KI-Antworten</li>
-          <li>Prioritäts-Support</li>
-          <li>Benutzerdefinierte Persona-Erstellung</li>
+          {deMessages.terms.accounts.pro.items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
         </ul>
         <p><strong>Preis: 10€ pro Monat, kündbar jederzeit</strong></p>
       </section>

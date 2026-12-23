@@ -252,19 +252,9 @@
     "pricing": {
       "button": "Precios",
       "dialogTitle": "Elige tu plan",
-      "freePlan": "Plan gratuito",
-      "free": "Gratis",
-      "freeDescription": "20 mensajes automatizados en mensajes directos o comentarios.",
-      "freeFeature1": "Automatización básica",
-      "freeFeature2": "Plantillas de respuesta estándar",
       "popular": "POPULAR",
-      "proPlan": "Plan Pro",
-      "proPrice": "10€/mes",
-      "proDescription": "Mensajes ilimitados para una cuenta de Instagram.",
-      "proFeature1": "Automatización ilimitada",
       "proFeature2": "Respuestas IA avanzadas",
-      "proFeature3": "Soporte prioritario",
-      "proFeature4": "Creación de IA-Chatbot personalizado"
+      "proFeature3": "Soporte prioritario"
     },
     "howItWorks": {
       "title": "Cómo funciona",
@@ -306,6 +296,52 @@
         }
       }
     }
+  },
+  "pricingPage": {
+    "title": "Deja que el bot chatee por ti",
+    "subtitle": "Elige el plan que se ajusta a tu volumen de mensajes.",
+    "pricePerMonth": "{price} / mes",
+    "planNames": { "free": "Gratis", "pro": "Pro", "max": "Max" },
+    "volumeFree": "Gratis, tu IA-Chatbot envía unos {replies} mensajes al mes. Son alrededor de {perDay} al día.",
+    "features": {
+      "credits": "{credits} créditos al mes",
+      "replyLength": "Respuestas de hasta {chars} caracteres",
+      "chatbot": "Crea tu propio IA-Chatbot"
+    },
+    "volume": "Por {price} al mes, tu IA-Chatbot envía unos {replies} mensajes. Son alrededor de {perDay} al día.",
+    "estimateNote": "Estimación basada en {credits} créditos por mensaje. Las conversaciones largas consumen más créditos por mensaje, y crear personas también consume créditos.",
+    "freeCta": "Empezar gratis",
+    "upgradeCta": "Cambiar a {plan}",
+    "redirecting": "Redirigiendo...",
+    "checkoutError": "No se pudo iniciar el pago. Inténtalo de nuevo."
+  },
+  "creditNotice": {
+    "fallbackName": "Tu chatbot de IA",
+    "greeting": "Hola:",
+    "low": {
+      "subject": "{persona} se está quedando sin créditos",
+      "preheader": "Quedan unas {replies} respuestas antes de la pausa.",
+      "title": "{persona} se está quedando sin fuerzas",
+      "body": "{persona} ha trabajado mucho y ha usado casi todos los créditos. El saldo alcanza para unas {replies} respuestas más.",
+      "hint": "Basta un pequeño empujón tuyo para que tus seguidores sigan recibiendo respuestas."
+    },
+    "empty": {
+      "subject": "{persona} no tiene créditos suficientes para responder",
+      "preheader": "Es posible que ahora algunos mensajes nuevos queden sin respuesta.",
+      "title": "{persona} necesita nuevos créditos",
+      "body": "{persona} ya no tiene créditos suficientes para responder de forma fiable. Por eso, algunos mensajes nuevos pueden quedar sin respuesta.",
+      "hint": "Conviene que revises tu bandeja de entrada: los mensajes que queden sin respuesta por falta de créditos tampoco se responderán automáticamente más tarde."
+    },
+    "creditsLabel": "Créditos restantes",
+    "creditsValue": "{credits} de {total}",
+    "renewal": "Nuevos créditos el {date}.",
+    "ctaUpgrade": "Mejorar plan",
+    "ctaDashboard": "Ir al panel",
+    "signoff": "Un saludo",
+    "team": "El equipo de rudolpho-chat",
+    "reason": "Recibes este correo porque tu chatbot de IA en rudolpho-chat responde mensajes por ti.",
+    "imprint": "Aviso legal",
+    "privacy": "Privacidad"
   },
   "footer": {
     "tagline": "Automatización impulsada por IA para tus interacciones de Instagram. Deja que el bot haga el trabajo por ti.",
@@ -414,7 +450,7 @@
         "title": "5.1 Uso gratuito",
         "content": "Ofrecemos un plan gratuito con funciones limitadas:",
         "items": [
-          "20 mensajes automatizados por mes",
+          "300 créditos al mes para mensajes automatizados",
           "Creación básica de personas",
           "Plantillas de respuesta estándar"
         ]
@@ -423,7 +459,7 @@
         "title": "5.2 Suscripción Pro",
         "content": "Nuestro plan Pro ofrece funciones ampliadas:",
         "items": [
-          "Mensajes automatizados ilimitados",
+          "5000 créditos al mes para mensajes automatizados",
           "Respuestas IA mejoradas",
           "Soporte prioritario",
           "Creación de personas personalizada"

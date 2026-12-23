@@ -9,36 +9,8 @@ import itMessages from '@/messages/it.json';
 import ptMessages from '@/messages/pt.json';
 
 const messages: Record<string, typeof enMessages> = {
-  en: {
-    ...enMessages,
-    common: {
-      save: "Save",
-      cancel: "Cancel",
-      add: "Add",
-      edit: "Edit",
-      delete: "Delete",
-      loading: "Loading...",
-      error: "Error",
-      success: "Success",
-      confirm: "Confirm",
-      close: "Close"
-    }
-  },
-  de: {
-    ...deMessages,
-    common: {
-      save: "Speichern",
-      cancel: "Abbrechen",
-      add: "Hinzufügen",
-      edit: "Bearbeiten",
-      delete: "Löschen",
-      loading: "Lädt...",
-      error: "Fehler",
-      success: "Erfolg",
-      confirm: "Bestätigen",
-      close: "Schließen"
-    }
-  },
+  en: enMessages,
+  de: deMessages,
   fr: frMessages as typeof enMessages,
   es: esMessages as typeof enMessages,
   it: itMessages as typeof enMessages,

@@ -4,18 +4,37 @@ import React, { useEffect, useState } from 'react';
 import Head from 'next/head';
 import { useRouter } from 'next/navigation';
 import Navbar from '@/components/Navbar';
-import PricingCard from '@/components/PricingCard';
+import type { PricingCardAction } from '@/components/PricingCard';
+import PricingPlans, { type PricingPlan } from '@/components/PricingPlans';
 import { createClient } from '@/lib/auth/supabaseClient.client';
 import { authedFetch } from '@/lib/auth/authedFetch';
+import { useI18n } from '@/hooks/useI18n';
+import { locales, type Locale } from '@/config/i18n';
 
 const CHECKOUT_TIMEOUT_MS = 30_000;
 
 const PricingPage = () => {
   const router = useRouter();
   const [checkoutLoading, setCheckoutLoading] = useState<'pro' | 'max' | null>(null);
+  const [currentLocale, setCurrentLocale] = useState<string>('en');
+  const { t } = useI18n(currentLocale);
+
+  useEffect(() => {
+    const saved = localStorage.getItem('locale') || 'en';
+    if (locales.includes(saved as Locale)) setCurrentLocale(saved);
+  }, []);
 
   useEffect(() => {
     document.title = 'rudolpho-chat';
+  }, []);
+
+  // Browser "back" from Stripe can restore this page with its old state, i.e. with disabled buttons.
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) setCheckoutLoading(null);
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
   }, []);
 
   const startCheckout = async (plan: 'pro' | 'max') => {
@@ -27,7 +46,8 @@ const PricingPage = () => {
       } = await supabase.auth.getSession();
       const userId = session?.user?.id;
       if (!userId) {
-        router.push('/register');
+        setCheckoutLoading(null);
+        router.push('/');
         return;
       }
 
@@ -41,13 +61,27 @@ const PricingPage = () => {
       if (!response.ok || !data?.url) {
         throw new Error(data?.error || 'Unable to start checkout');
       }
+      // The buttons stay disabled: the page remains usable until the browser has left for Stripe.
       window.location.href = data.url;
     } catch (error) {
       console.error('Checkout start failed:', error);
-      alert('Could not start checkout. Please try again.');
-    } finally {
+      alert(t('pricingPage.checkoutError'));
       setCheckoutLoading(null);
     }
+  };
+
+  const getAction = (plan: PricingPlan): PricingCardAction => {
+    if (plan === 'free') {
+      return { label: t('pricingPage.freeCta'), onClick: () => router.push('/') };
+    }
+    return {
+      label:
+        checkoutLoading === plan
+          ? t('pricingPage.redirecting')
+          : t('pricingPage.upgradeCta', { plan: t(`pricingPage.planNames.${plan}`) }),
+      onClick: () => startCheckout(plan),
+      disabled: checkoutLoading !== null,
+    };
   };
 
   return (
@@ -55,41 +89,20 @@ const PricingPage = () => {
       <Head>
         <title>rudolpho-chat</title>
       </Head>
-      <Navbar />
-      <div className="min-h-screen bg-white flex flex-col items-center">
-        <section className="w-full flex flex-col items-center pt-16 pb-8 px-4">
-          <h1 className="text-5xl md:text-6xl font-serif font-semibold text-gray-800 text-center mb-6">
-            Let the bot do the chat for you
-          </h1>
-          <p className="text-lg md:text-xl text-gray-600 text-center max-w-2xl mb-8">
-            Pick the plan that matches your message volume and keep full visibility into usage and credits.
-          </p>
-          <div className="w-16 h-1 bg-teal-200 rounded-full mb-8" />
-        </section>
+      <div className="min-h-screen bg-gradient-to-b from-[#15192a] via-[#232946] to-[#334269]">
+        <Navbar />
+        <main className="pt-16 pb-16">
+          <section className="mx-auto mb-12 max-w-3xl px-4">
+            <h1 className="text-4xl md:text-5xl font-extrabold tracking-tight text-center bg-gradient-to-r from-[#f3aacb] via-[#a3bffa] to-[#e6ebfc] bg-clip-text text-transparent pb-1">
+              {t('pricingPage.title')}
+            </h1>
+            <p className="mt-4 text-lg text-white/80 text-center">{t('pricingPage.subtitle')}</p>
+          </section>
 
-        <section className="w-full flex flex-col items-center justify-center pb-16">
-          <div className="flex flex-col md:flex-row gap-8 items-center justify-center">
-            <PricingCard
-              planType="Free"
-              price="0 EUR / month"
-              buttonLabel="Get started for free"
-              onClick={() => router.push('/register')}
-            />
-            <PricingCard
-              planType="Pro"
-              price="10 EUR / month"
-              buttonLabel={checkoutLoading === 'pro' ? 'Redirecting...' : 'Upgrade to Pro'}
-              highlight
-              onClick={() => startCheckout('pro')}
-            />
-            <PricingCard
-              planType="Max"
-              price="200 EUR / month"
-              buttonLabel={checkoutLoading === 'max' ? 'Redirecting...' : 'Upgrade to Max'}
-              onClick={() => startCheckout('max')}
-            />
-          </div>
-        </section>
+          <section className="mx-auto max-w-6xl px-4">
+            <PricingPlans locale={currentLocale} getAction={getAction} />
+          </section>
+        </main>
       </div>
     </>
   );

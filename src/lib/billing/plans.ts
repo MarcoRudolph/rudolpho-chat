@@ -37,6 +37,17 @@ export const BILLING_PLAN_CONFIG: Record<BillingPlan, BillingPlanConfig> = {
   },
 };
 
+/**
+ * Credits a typical reply costs on the default model. The pricing page advertises message counts
+ * based on it, and openaiCost.test.ts checks it against the model's price. It is a constant because
+ * the page runs in the browser, without the server's environment.
+ */
+export const TYPICAL_REPLY_CREDITS = 5;
+
+export function estimatedMonthlyReplies(plan: BillingPlan): number {
+  return Math.floor(BILLING_PLAN_CONFIG[plan].monthlyCredits / TYPICAL_REPLY_CREDITS);
+}
+
 export function normalizePlan(input: string | null | undefined): BillingPlan {
   if (input === 'pro' || input === 'max' || input === 'enterprise') {
     return input;

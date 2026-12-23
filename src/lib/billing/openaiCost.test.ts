@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { DEFAULT_OPENAI_CHAT_MODEL } from '@/lib/persona/openaiModel';
 import { calculateMessageCostMicros, estimateMessageCostMicros, requireModelPrice } from './openaiCost';
-import { creditsFromCostMicros } from './plans';
+import { creditsFromCostMicros, TYPICAL_REPLY_CREDITS } from './plans';
 
 const MODEL = DEFAULT_OPENAI_CHAT_MODEL;
 const usage = { promptTokens: 1_200, completionTokens: 250 };
@@ -74,4 +74,9 @@ test('estimateMessageCostMicros uses the estimated token counts', () => {
   process.env.OPENAI_ESTIMATED_PROMPT_TOKENS = '1000';
   process.env.OPENAI_ESTIMATED_COMPLETION_TOKENS = '500';
   assert.equal(estimateMessageCostMicros(MODEL), 20_000);
+});
+
+test('the pricing page estimate matches the cost of a typical reply on the default model', () => {
+  delete process.env.OPENAI_USD_TO_EUR;
+  assert.equal(creditsFromCostMicros(estimateMessageCostMicros(MODEL)), TYPICAL_REPLY_CREDITS);
 });

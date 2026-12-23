@@ -8,17 +8,27 @@
  * Guarded by QUEUE_BILLING_TEST=1 so it never runs against a real database by accident.
  * The suite refuses to run unless POSTGRES_URL opens exactly that database, and never runs against `postgres`.
  */
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { inspect } from 'node:util';
 import { and, eq, notExists, sql } from 'drizzle-orm';
 import { db } from '../src/drizzle';
 import { users } from '../src/drizzle/schema/users';
 import { billingLedger, userBillingCycles } from '../src/drizzle/schema/billing';
-import { instagramDmPending, instagramMessages, instagramThreads } from '../src/drizzle/schema/instagram';
+import {
+  instagramConnections,
+  instagramDmPending,
+  instagramMessages,
+  instagramThreads,
+} from '../src/drizzle/schema/instagram';
 import { subscriptions } from '../src/drizzle/schema/subscriptions';
 import { outboundReplies } from '../src/drizzle/schema/outbound';
+import { personas } from '../src/drizzle/schema/personas';
+import { telegramUserSessions } from '../src/drizzle/schema/telegram';
 import { ensureBillingCycle, recordUsageDebit } from '../src/lib/billing/service';
+import { sendCreditNoticeIfNeeded } from '../src/lib/billing/creditNotice';
+import { setDmAutorespond } from '../src/lib/autorespond/settings';
 import { reservePersonaGeneration, PERSONA_GENERATIONS_PER_DAY } from '../src/lib/billing/personaGenerationQuota';
 import { claimPendingJob, finishPendingJob, RetryLater, runPendingBatch } from '../src/lib/queue/pendingJobs';
 import { deliverOutboundReply, type SendResult, type ReconcileResult, type OutboundRow } from '../src/lib/outbound/outboundReplies';
@@ -27,7 +37,9 @@ import {
   enqueueOrphanedInstagramDms,
   selectInstagramPendingCandidates,
 } from '../src/lib/instagram/dmQueue';
-import { recordInstagramMessage, type StoredMessageInput } from '../src/lib/instagram/dmPipeline';
+import { processIncomingDm, recordInstagramMessage, type StoredMessageInput } from '../src/lib/instagram/dmPipeline';
+import { processIncomingTelegram } from '../src/lib/telegram/telegramPipeline';
+import { encryptSessionString } from '../src/lib/telegram/sessionCrypto';
 import { assertDisposableDatabase } from '../src/lib/testing/disposableDb';
 
 const skip =
@@ -597,6 +609,492 @@ test('review #7-#15 concurrency', { skip }, async (t) => {
     assert.equal(await h.run(), 'uncertain');
     assert.equal(h.calls.send, 1);
     assert.equal(await h.used(), 30);
+  });
+
+  // ---- credit notice e-mail ----
+  type NoticeRequest = { from: string; to: string; subject: string; key: string | null };
+  type NoticeResponse = { status?: number; body?: unknown; error?: unknown };
+  const SITE_SENDER = 'rudolpho-chat <noreply@rudolpho-chat.de>';
+
+  /**
+   * Replaces fetch: collects the requests to Resend and answers them with `responses` in order,
+   * then with 200. Every other request fails.
+   */
+  const mockResend = (st: TestContext, responses: NoticeResponse[] = []) => {
+    const env = { RESEND_API_KEY: 're_test', SENDER_EMAIL: 'noreply@rudolpho-chat.de' };
+    const previous = Object.keys(env).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, env);
+    st.after(() => {
+      for (const [name, value] of previous) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+    const requests: NoticeRequest[] = [];
+    const otherUrls: string[] = [];
+    st.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url !== 'https://api.resend.com/emails') {
+        otherUrls.push(url);
+        throw new TypeError('no network in this test');
+      }
+      const body = JSON.parse(String(init?.body)) as { from: string; to: string; subject: string };
+      requests.push({
+        from: body.from,
+        to: body.to,
+        subject: body.subject,
+        key: new Headers(init?.headers).get('Idempotency-Key'),
+      });
+      const response = responses.shift() ?? {};
+      if (response.error) throw response.error;
+      return new Response(JSON.stringify(response.body ?? {}), { status: response.status ?? 200 });
+    });
+    return { requests, otherUrls };
+  };
+
+  /** A user with a billing cycle and shortcuts to change and read the state of the notice. */
+  const noticeUser = async (used: number) => {
+    const userId = await newUser();
+    const cycleId = (await ensureBillingCycle(userId)).id;
+    const setUsed = async (creditsUsed: number) => {
+      await db.update(userBillingCycles).set({ creditsUsed }).where(eq(userBillingCycles.id, cycleId));
+    };
+    await setUsed(used);
+    const ofUser = and(eq(billingLedger.userId, userId), eq(billingLedger.eventType, 'credit_notice'));
+    const ledger = () => db.select().from(billingLedger).where(ofUser).orderBy(billingLedger.createdAt);
+    const patch = async (metadata: Record<string, unknown>) => {
+      await db
+        .update(billingLedger)
+        .set({ metadata: sql`${billingLedger.metadata} || ${JSON.stringify(metadata)}::jsonb` })
+        .where(ofUser);
+    };
+    const expireLease = () => patch({ leaseUntil: new Date(Date.now() - 1000).toISOString() });
+    const call = (options: Partial<Parameters<typeof sendCreditNoticeIfNeeded>[0]> = {}) =>
+      sendCreditNoticeIfNeeded({
+        userId,
+        personaName: 'Sophia',
+        outcome: 'skipped',
+        platform: 'instagram',
+        sourceMessageId: `m_${randomUUID()}`,
+        ...options,
+      });
+    return { userId, cycleId, setUsed, ledger, patch, expireLease, call };
+  };
+  const noticeStatus = (row: { metadata: unknown } | undefined) =>
+    (row?.metadata as { status?: string } | undefined)?.status;
+
+  /** A reply that was written but not paid: `credits` is its price. */
+  const stageReply = async (
+    userId: string, platform: 'instagram' | 'telegram', sourceMessageId: string, credits: number
+  ) => {
+    await db.insert(outboundReplies).values({
+      platform, sourceMessageId, userId, accountId: platform, threadKey: 'dm:x', recipientId: 'r',
+      replyText: 'staged reply', debitKey: sourceMessageId,
+      usage: { model: 'test', promptTokens: 1, completionTokens: 1, totalTokens: 2, apiCostMicros: credits * 1_000 },
+    });
+  };
+
+  await t.test('credit notice: empty is sent once per cycle', async (st) => {
+    const { requests } = mockResend(st);
+    const u = await noticeUser(295);
+    await db.update(users).set({ locale: 'de' }).where(eq(users.id, u.userId));
+    await u.call();
+    await u.call();
+    await u.call();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]!.to, `${u.userId}@test.local`);
+    assert.match(requests[0]!.subject, /Sophia hat nicht mehr genug Credits/);
+    const rows = await u.ledger();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.platformMessageId, `credit_notice:empty:${u.cycleId}`);
+    assert.equal(requests[0]!.key, `credit_notice:${rows[0]!.id}`);
+    assert.equal(noticeStatus(rows[0]), 'sent');
+    assert.equal(rows[0]!.creditsDelta, 0);
+    assert.equal((await ensureBillingCycle(u.userId)).creditsUsed, 295);
+  });
+
+  await t.test('credit notice: low, then empty, never low again', async (st) => {
+    const { requests } = mockResend(st);
+    const u = await noticeUser(270);
+    await u.call();
+    await u.setUsed(295);
+    await u.call();
+    await u.setUsed(280);
+    await u.call();
+    assert.deepEqual(requests.map((r) => r.subject), [
+      'Sophia is running low on credits',
+      'Sophia does not have enough credits to reply',
+    ]);
+    assert.equal((await u.ledger()).length, 2);
+  });
+
+  await t.test('credit notice: low is not sent after empty', async (st) => {
+    const { requests } = mockResend(st);
+    const u = await noticeUser(295);
+    await u.call();
+    await u.setUsed(280);
+    await u.call();
+    assert.equal(requests.length, 1);
+    assert.match(requests[0]!.subject, /does not have enough credits/);
+  });
+
+  await t.test('credit notice: parallel runs send once', async (st) => {
+    const { requests } = mockResend(st);
+    const u = await noticeUser(295);
+    await Promise.all(Array.from({ length: 5 }, () => u.call()));
+    assert.equal(requests.length, 1);
+    assert.equal((await u.ledger()).length, 1);
+  });
+
+  await t.test('credit notice: empty waits for a low in progress', async (st) => {
+    mockResend(st);
+    const u = await noticeUser(270);
+    const subjects: string[] = [];
+    let arrived = () => {};
+    let answer = () => {};
+    const firstArrived = new Promise<void>((resolve) => { arrived = resolve; });
+    const firstAnswer = new Promise<void>((resolve) => { answer = resolve; });
+    st.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      subjects.push((JSON.parse(String(init.body)) as { subject: string }).subject);
+      if (subjects.length === 1) {
+        arrived();
+        await firstAnswer;
+      }
+      return new Response('{}', { status: 200 });
+    });
+    const a = u.call();
+    await Promise.race([firstArrived, a]);
+    assert.equal(subjects.length, 1, 'the first run is sending');
+    await u.setUsed(291);
+    await u.call();
+    assert.equal(subjects.length, 1, 'the second run gives way');
+    answer();
+    await a;
+    assert.equal(subjects.length, 2);
+    assert.match(subjects[0]!, /running low/);
+    assert.match(subjects[1]!, /not have enough/);
+    assert.deepEqual((await u.ledger()).map(noticeStatus), ['sent', 'sent']);
+    await u.setUsed(280);
+    await u.call();
+    assert.equal(subjects.length, 2);
+  });
+
+  await t.test('credit notice: a paused low is not sent after empty', async (st) => {
+    const { requests } = mockResend(st);
+    const u = await noticeUser(270);
+    let paused: Promise<void> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.select().from(userBillingCycles).where(eq(userBillingCycles.id, u.cycleId)).for('no key update');
+      paused = u.call();
+      const deadline = Date.now() + 5_000;
+      for (;;) {
+        const waiting = await db.execute<{ n: number }>(sql`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+        if (waiting.rows[0]!.n > 0) break;
+        assert.ok(Date.now() < deadline, 'the run waits for the cycle row');
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      await tx.update(userBillingCycles).set({ creditsUsed: 291 }).where(eq(userBillingCycles.id, u.cycleId));
+      await tx.insert(billingLedger).values({
+        userId: u.userId, billingCycleId: u.cycleId, eventType: 'credit_notice', creditsDelta: 0,
+        platformMessageId: `credit_notice:empty:${u.cycleId}`, metadata: { status: 'sent' },
+      });
+    });
+    await paused;
+    assert.equal(requests.length, 0);
+    assert.deepEqual((await u.ledger()).map((r) => r.platformMessageId), [`credit_notice:empty:${u.cycleId}`]);
+  });
+
+  await t.test('credit notice: a refused reply counts above 10 %', async (st) => {
+    const { requests } = mockResend(st);
+    const refused = async (used: number, credits: number | null) => {
+      const u = await noticeUser(used);
+      const sourceMessageId = `m_${randomUUID()}`;
+      if (credits !== null) await stageReply(u.userId, 'instagram', sourceMessageId, credits);
+      await u.call({ outcome: 'cancelled_insufficient_credits', sourceMessageId });
+    };
+    await refused(269, 32);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0]!.subject, /not have enough/);
+    await refused(0, 32); // credits renewed
+    await refused(268, 32); // affordable after a refund
+    await refused(269, null); // reply not found: the balance decides
+    assert.equal(requests.length, 1);
+  });
+
+  await t.test('credit notice: a rejected send is repeated by the next DM', async (st) => {
+    st.mock.method(console, 'error', () => {});
+    const { requests } = mockResend(st, [{ status: 429, body: { name: 'daily_quota_exceeded' } }]);
+    const u = await noticeUser(295);
+    await u.call();
+    assert.equal((await u.ledger()).length, 0);
+    await u.call();
+    const rows = await u.ledger();
+    assert.deepEqual(rows.map(noticeStatus), ['sent']);
+    assert.equal(requests.length, 2);
+    assert.notEqual(requests[0]!.key, requests[1]!.key);
+  });
+
+  await t.test('credit notice: an open result is retried with the same key', async (st) => {
+    st.mock.method(console, 'error', () => {});
+    const { requests } = mockResend(st, [{ status: 500 }]);
+    const u = await noticeUser(295);
+    await u.call();
+    assert.deepEqual((await u.ledger()).map(noticeStatus), ['sending']);
+    await u.call();
+    assert.equal(requests.length, 1, 'the lease is still running');
+    await u.expireLease();
+    await u.call();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1]!.key, requests[0]!.key);
+    assert.deepEqual((await u.ledger()).map(noticeStatus), ['sent']);
+  });
+
+  await t.test('credit notice: accepted but not recorded', async (st) => {
+    const warn = st.mock.method(console, 'warn', () => {});
+    const { requests } = mockResend(st);
+    const u = await noticeUser(295);
+    const forgetResult = async () => {
+      await u.patch({ status: 'sending' });
+      await u.expireLease();
+    };
+    await u.call();
+    await forgetResult();
+    await u.call();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1]!.key, requests[0]!.key);
+    assert.deepEqual((await u.ledger()).map(noticeStatus), ['sent']);
+
+    await forgetResult();
+    await db
+      .update(billingLedger)
+      .set({ createdAt: new Date(Date.now() - 25 * 3_600_000) })
+      .where(eq(billingLedger.platformMessageId, `credit_notice:empty:${u.cycleId}`));
+    await u.call();
+    await u.call();
+    assert.equal(requests.length, 2, 'the key may have expired: never sent again');
+    assert.deepEqual((await u.ledger()).map(noticeStatus), ['uncertain']);
+    assert.equal(warn.mock.callCount(), 1);
+  });
+
+  await t.test('credit notice: the retry keeps the fallback sender', async (st) => {
+    st.mock.method(console, 'warn', () => {});
+    const { requests } = mockResend(st, [{ status: 403, body: { name: 'validation_error' } }]);
+    const u = await noticeUser(295);
+    await u.call();
+    const [row] = await u.ledger();
+    assert.equal((row!.metadata as { sender?: string }).sender, 'fallback');
+    assert.equal(requests.length, 2);
+    await u.patch({ status: 'sending' });
+    await u.expireLease();
+    await u.call();
+    assert.equal(requests.length, 3);
+    assert.equal(requests[2]!.from, SITE_SENDER);
+    assert.equal(requests[2]!.key, `credit_notice:${row!.id}:fallback`);
+  });
+
+  await t.test('credit notice: a rejected retry keeps the claim', async (st) => {
+    st.mock.method(console, 'error', () => {});
+    const { requests } = mockResend(st, [{ status: 500 }, { status: 429 }]);
+    const u = await noticeUser(295);
+    await u.call();
+    await u.expireLease();
+    await u.call();
+    assert.equal(requests.length, 2);
+    assert.deepEqual((await u.ledger()).map(noticeStatus), ['sending']);
+  });
+
+  await t.test('credit notice: no request without reason or recipient', async (st) => {
+    const { requests } = mockResend(st);
+    const full = await noticeUser(0);
+    const switchedOff = await noticeUser(295);
+    await setDmAutorespond(switchedOff.userId, false);
+    const noAddress = await noticeUser(295);
+    await db
+      .update(users)
+      .set({ email: `x_${noAddress.userId}@placeholder.local` })
+      .where(eq(users.id, noAddress.userId));
+    for (const u of [full, switchedOff, noAddress]) {
+      await u.call();
+      assert.equal((await u.ledger()).length, 0);
+    }
+    assert.equal(requests.length, 0);
+  });
+
+  await t.test('credit notice: logs contain no personal data', async (st) => {
+    const warn = st.mock.method(console, 'warn', () => {});
+    const error = st.mock.method(console, 'error', () => {});
+    const { requests } = mockResend(st, [
+      { status: 422, body: { name: 'validation_error', message: 'bad owner@example.com' } },
+    ]);
+    const u = await noticeUser(295);
+    await u.call();
+    assert.equal(requests.length, 1);
+    const failed = error.mock.calls.filter((c) => c.arguments[0] === '[credit-notice] failed');
+    assert.equal(failed.length, 1);
+    assert.deepEqual(failed[0]!.arguments[1], {
+      userId: u.userId, stage: 'empty', kind: 'rejected', reason: 'http 422 validation_error',
+    });
+    const output = inspect([...warn.mock.calls, ...error.mock.calls].map((c) => c.arguments), { depth: null });
+    for (const secret of [`${u.userId}@test.local`, 'owner@example.com', 'Sophia', 're_test']) {
+      assert.ok(!output.includes(secret), `leaks ${secret}`);
+    }
+  });
+
+  await t.test('credit notice: a run that lost its claim does not settle it', async (st) => {
+    mockResend(st);
+    const u = await noticeUser(295);
+    st.mock.method(globalThis, 'fetch', async () => {
+      await u.patch({ claim: 'another run' });
+      return new Response('{}', { status: 200 });
+    });
+    await u.call();
+    assert.deepEqual((await u.ledger()).map(noticeStatus), ['sending']);
+  });
+
+  await t.test('credit notice: a database error does not reach the DM job', async (st) => {
+    const error = st.mock.method(console, 'error', () => {});
+    const { requests } = mockResend(st);
+    const u = await noticeUser(295);
+    await db.execute(sql`CREATE OR REPLACE FUNCTION test_reject_notice() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.event_type = 'credit_notice' THEN RAISE EXCEPTION 'secret detail'; END IF;
+        RETURN NEW;
+      END $$`);
+    await db.execute(sql`CREATE TRIGGER test_reject_notice BEFORE INSERT ON billing_ledger
+      FOR EACH ROW EXECUTE FUNCTION test_reject_notice()`);
+    try {
+      await u.call();
+    } finally {
+      await db.execute(sql`DROP TRIGGER test_reject_notice ON billing_ledger`);
+      await db.execute(sql`DROP FUNCTION test_reject_notice()`);
+    }
+    assert.equal(requests.length, 0);
+    const failed = error.mock.calls.filter((c) => c.arguments[0] === '[credit-notice] failed');
+    assert.equal(failed.length, 1);
+    assert.ok(!inspect(failed[0]!.arguments, { depth: null }).includes('secret detail'));
+  });
+
+  /** A user with a persona and one incoming DM per call, ready for the real pipelines. */
+  const pipelineUser = async (st: TestContext, used: number) => {
+    const u = await noticeUser(used);
+    await db.insert(personas).values({
+      userId: u.userId,
+      data: { active: true, personality: { name: 'Sophia' } },
+    });
+    const connectInstagram = async () => {
+      const igAccountId = `ig_${randomUUID()}`;
+      await db.insert(instagramConnections).values({
+        userId: u.userId, igAccountId, status: 'connected', accessToken: 'token',
+        tokenExpiresAt: new Date(Date.now() + 86_400_000),
+      });
+      return (mid: string): StoredMessageInput => ({ ...event(mid), igAccountId, recipientIgId: igAccountId });
+    };
+    const connectTelegram = async () => {
+      const previous = process.env.TELEGRAM_SESSION_SECRET;
+      process.env.TELEGRAM_SESSION_SECRET = 'test-secret-with-more-than-16-characters';
+      st.after(() => {
+        if (previous === undefined) delete process.env.TELEGRAM_SESSION_SECRET;
+        else process.env.TELEGRAM_SESSION_SECRET = previous;
+      });
+      await db.insert(telegramUserSessions).values({
+        userId: u.userId, status: 'connected', encryptedSession: encryptSessionString('test'),
+      });
+      return (mid: string) => processIncomingTelegram({
+        inboundMessage: {
+          userId: u.userId, threadKey: 'tg:1', platformMessageId: mid, messageKind: 'dm', direction: 'incoming',
+          senderTelegramUserId: '1', recipientTelegramUserId: null, chatId: '1', messageText: 'hi',
+          sentAt: new Date().toISOString(), rawPayload: {}, participantTelegramUserId: '1',
+        },
+        threadState: state,
+        updateKind: 'dm_private',
+      });
+    };
+    return { ...u, connectInstagram, connectTelegram };
+  };
+
+  await t.test('credit notice: Instagram DM with empty credits', async (st) => {
+    const { requests, otherUrls } = mockResend(st);
+    const u = await pipelineUser(st, 295);
+    const message = await u.connectInstagram();
+    await processIncomingDm({ inboundMessage: message(`m_${randomUUID()}`), threadState: state });
+    await processIncomingDm({ inboundMessage: message(`m_${randomUUID()}`), threadState: state });
+    assert.equal(requests.length, 1);
+    assert.match(requests[0]!.subject, /Sophia/);
+    assert.ok(otherUrls.every((url) => !url.includes('openai')));
+  });
+
+  await t.test('credit notice: Telegram DM with empty credits', async (st) => {
+    const { requests, otherUrls } = mockResend(st);
+    const u = await pipelineUser(st, 295);
+    const receive = await u.connectTelegram();
+    await receive(`tg_${randomUUID()}`);
+    await receive(`tg_${randomUUID()}`);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0]!.subject, /Sophia/);
+    assert.ok(otherUrls.every((url) => !url.includes('openai')));
+  });
+
+  await t.test('credit notice: refused reply above 10 %, Instagram and Telegram', async (st) => {
+    const { requests } = mockResend(st);
+    const ig = await pipelineUser(st, 269);
+    const message = await ig.connectInstagram();
+    const tg = await pipelineUser(st, 269);
+    const receive = await tg.connectTelegram();
+    const igSource = `m_${randomUUID()}`;
+    const tgSource = `tg_${randomUUID()}`;
+    await stageReply(ig.userId, 'instagram', igSource, 32);
+    await stageReply(tg.userId, 'telegram', tgSource, 32);
+    const runBoth = async () => {
+      await processIncomingDm({ inboundMessage: message(igSource), threadState: state });
+      await receive(tgSource);
+    };
+
+    await runBoth();
+    for (const source of [igSource, tgSource]) {
+      const [reply] = await db.select().from(outboundReplies).where(eq(outboundReplies.sourceMessageId, source));
+      assert.equal(reply?.status, 'cancelled');
+    }
+    assert.deepEqual(
+      requests.map((r) => r.to),
+      [`${ig.userId}@test.local`, `${tg.userId}@test.local`]
+    );
+    assert.ok(requests.every((r) => /Sophia does not have enough/.test(r.subject)));
+
+    for (const u of [ig, tg]) {
+      const [notice] = await u.ledger();
+      await db.delete(billingLedger).where(eq(billingLedger.id, notice!.id));
+      await u.setUsed(0);
+    }
+    await runBoth();
+    assert.equal(requests.length, 2, 'the old refusal no longer counts');
+  });
+
+  await t.test('credit notice: a failing mail service does not change the DM job', async (st) => {
+    st.mock.method(console, 'error', () => {});
+    for (const failure of [{ status: 500 }, { error: new DOMException('timed out', 'TimeoutError') }]) {
+      const { requests } = mockResend(st, [failure]);
+      const u = await pipelineUser(st, 295);
+      const message = (await u.connectInstagram())(`m_${randomUUID()}`);
+      const recorded = await recordInstagramMessage(message);
+      assert.equal(recorded.reason, 'inserted');
+      await enqueueInstagramDm(message, recorded.threadState, new Date(Date.now() - 1000));
+      const job = eq(instagramDmPending.platformMessageId, message.platformMessageId);
+      const counts = await runPendingBatch({
+        table: 'instagram_dm_pending',
+        rows: await db.select().from(instagramDmPending).where(job),
+        label: 'test',
+        alreadyReplied: async () => false,
+        process: () => processIncomingDm({ inboundMessage: message, threadState: recorded.threadState }),
+      });
+      assert.deepEqual([counts.processed, counts.failed, counts.retried], [1, 0, 0]);
+      const [finished] = await db.select().from(instagramDmPending).where(job);
+      assert.equal(finished?.status, 'done');
+      assert.equal(finished?.errorMessage, null);
+      assert.equal(requests.length, 1);
+      assert.deepEqual((await u.ledger()).map(noticeStatus), ['sending']);
+    }
   });
 
   await t.test('#14 a newer canceled subscription does not hide an active one', async () => {

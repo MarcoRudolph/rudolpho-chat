@@ -111,7 +111,7 @@ export default function Footer({ locale = "en" }: FooterProps) {
           <p className="text-xs text-gray-500">
             © {new Date().getFullYear()} rudolpho-chat. {tf('footer.allRightsReserved', 'All rights reserved')}
           </p>
-          <div className="flex space-x-4 mt-4 md:mt-0">
+          <div className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-2 md:mt-0">
             <Link href="/impressum" className="text-xs text-gray-500 hover:text-[#f3aacb] transition-colors">
               {tf('footer.imprint', 'Imprint')}
             </Link>

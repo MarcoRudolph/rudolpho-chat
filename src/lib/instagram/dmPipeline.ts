@@ -10,6 +10,7 @@ import {
 import { estimateMessageCostMicros } from '@/lib/billing/openaiCost';
 import { creditsFromCostMicros, getPersonaReplyMaxChars, normalizePlan } from '@/lib/billing/plans';
 import { getOpenAiChatModel } from '@/lib/persona/openaiModel';
+import { sendCreditNoticeIfNeeded } from '@/lib/billing/creditNotice';
 import { canAffordEstimatedMessage } from '@/lib/billing/service';
 import { deliverOutboundReply } from '@/lib/outbound/outboundReplies';
 import { isDmAutorespondEnabled } from '@/lib/autorespond/settings';
@@ -575,7 +576,7 @@ export async function processIncomingDm(input: DmOrchestrationInput): Promise<vo
   };
 
   // Review #11: reply text is staged durably before debit/send; see lib/outbound/outboundReplies.
-  await deliverOutboundReply({
+  const outcome = await deliverOutboundReply({
     platform: 'instagram',
     sourceMessageId: inboundMessage.platformMessageId,
     canSend: (row) => isDmAutorespondEnabled(row.userId),
@@ -730,5 +731,13 @@ export async function processIncomingDm(input: DmOrchestrationInput): Promise<vo
         },
       });
     },
+  });
+
+  await sendCreditNoticeIfNeeded({
+    userId,
+    personaName: persona.personality?.name,
+    outcome,
+    platform: 'instagram',
+    sourceMessageId: inboundMessage.platformMessageId,
   });
 }

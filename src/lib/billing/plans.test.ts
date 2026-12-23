@@ -6,6 +6,7 @@ import {
   clampPersonaReplyText,
   creditsFromCostMicros,
   creditsToDebit,
+  estimatedMonthlyReplies,
   getPersonaReplyMaxChars,
   maxCompletionTokensForPersonaReply,
   microsFromCredits,
@@ -58,4 +59,9 @@ test('maxCompletionTokensForPersonaReply scales with character cap', () => {
 test('a usage debit costs at least one credit, whatever cost was recorded', () => {
   for (const cost of [0, -5, Number.NaN, 1, 1_000]) assert.equal(creditsToDebit(cost), 1, String(cost));
   assert.equal(creditsToDebit(1_001), 2);
+});
+
+test('estimated monthly replies follow the plan credits', () => {
+  assert.equal(estimatedMonthlyReplies('pro'), 1_000);
+  assert.equal(estimatedMonthlyReplies('max'), 24_000);
 });
