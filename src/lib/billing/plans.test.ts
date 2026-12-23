@@ -5,6 +5,7 @@ import {
   canSendWithCredits,
   clampPersonaReplyText,
   creditsFromCostMicros,
+  creditsToDebit,
   getPersonaReplyMaxChars,
   maxCompletionTokensForPersonaReply,
   microsFromCredits,
@@ -52,4 +53,9 @@ test('clampPersonaReplyText respects max length and prefers word breaks', () => 
 test('maxCompletionTokensForPersonaReply scales with character cap', () => {
   assert.ok(maxCompletionTokensForPersonaReply(100) < maxCompletionTokensForPersonaReply(500));
   assert.ok(maxCompletionTokensForPersonaReply(100) >= 24);
+});
+
+test('a usage debit costs at least one credit, whatever cost was recorded', () => {
+  for (const cost of [0, -5, Number.NaN, 1, 1_000]) assert.equal(creditsToDebit(cost), 1, String(cost));
+  assert.equal(creditsToDebit(1_001), 2);
 });

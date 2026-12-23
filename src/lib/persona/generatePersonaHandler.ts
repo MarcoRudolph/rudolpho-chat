@@ -1,4 +1,4 @@
-import { calculateMessageCostMicros } from '@/lib/billing/openaiCost';
+import { calculateMessageCostMicros, requireModelPrice } from '@/lib/billing/openaiCost';
 import type { PersonaReservation } from '@/lib/billing/personaGenerationQuota';
 import { parseGeneratedPersona } from './generatedPersona';
 import { buildChatCompletionParams } from './openaiModel';
@@ -116,6 +116,13 @@ export async function handleGeneratePersona(request: Request, deps: GeneratePers
   const apiKey = deps.apiKey;
   if (!apiKey) {
     return Response.json({ error: 'Missing OpenAI API key' }, { status: 500 });
+  }
+
+  try {
+    requireModelPrice(deps.model);
+  } catch {
+    deps.log('persona_model_price_missing', { model: deps.model });
+    return Response.json({ error: 'Failed to generate persona', code: 'model_price_missing' }, { status: 500 });
   }
 
   let reservation: PersonaReservation;
@@ -277,7 +284,7 @@ export async function handleGeneratePersona(request: Request, deps: GeneratePers
           promptTokens: usage.promptTokens,
           completionTokens: usage.completionTokens,
           totalTokens: usage.totalTokens,
-          apiCostMicros: calculateMessageCostMicros(usage),
+          apiCostMicros: calculateMessageCostMicros(usage, deps.model),
           metadata: { source: 'generate-persona' },
         });
       } catch {

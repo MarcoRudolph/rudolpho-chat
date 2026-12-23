@@ -27,7 +27,7 @@ This file is for future agents and maintainers. It is the fastest context handof
 - Required env categories:
   - DB/auth: `POSTGRES_URL`, Supabase keys. Production does not use `POSTGRES_URL`: the Worker connects through the `HYPERDRIVE` binding in `wrangler.toml`, which wins whenever it is bound (`resolveDatabase` in `src/drizzle/index.ts`). `POSTGRES_URL` is for local use, scripts, the Telegram worker and rollback.
   - Query caching on the Hyperdrive config must stay **off**. Hyperdrive would otherwise serve queue, credit and connection rows up to 60 s stale.
-  - AI: `OPENAI_API_KEY`. Model defaults to `gpt-5.6-terra` (`src/lib/persona/openaiModel.ts`); `OPENAI_MODEL` only accepts models with a probed profile there. `OPENAI_MODEL`, `OPENAI_COST_INPUT_PER_1M_USD` and `OPENAI_COST_OUTPUT_PER_1M_USD` are one configuration set — change and roll back all three together, or usage is billed at the wrong rate (unset rates bill 0).
+  - AI: `OPENAI_API_KEY`. Model defaults to `gpt-5.6-terra` (`src/lib/persona/openaiModel.ts`); `OPENAI_MODEL` only accepts models with a probed profile there. Each model's price is in the same file; a model without a price is refused, and every usage costs at least 1 credit. `OPENAI_COST_INPUT_PER_1M_USD` and `OPENAI_COST_OUTPUT_PER_1M_USD` override the price when both are positive, whatever the model: while they are set, change or remove them together with `OPENAI_MODEL`, or usage is billed at the wrong rate.
   - Instagram: webhook verify token + app secret + IG access-token flow vars.
   - Telegram MTProto: `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_SECRET`.
   - Pending processors: `INSTAGRAM_CRON_SECRET` / `TELEGRAM_CRON_SECRET` / `CRON_SECRET`.

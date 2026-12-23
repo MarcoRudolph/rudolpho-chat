@@ -337,3 +337,16 @@ test('generation and safety failures answer with stage and category', async () =
   assert.equal(safetyRes.status, 503);
   assert.deepEqual(safetyRes.json, { error: 'Safety check unavailable', code: 'safety_network' });
 });
+
+test('a model without a price is refused before any quota or provider call', async () => {
+  delete process.env.OPENAI_COST_INPUT_PER_1M_USD;
+  delete process.env.OPENAI_COST_OUTPUT_PER_1M_USD;
+  const h = harness([personaReply()], { model: 'gpt-6-example' });
+  const res = await h.post('random');
+  assert.equal(res.status, 500);
+  assert.equal(res.json.code, 'model_price_missing');
+  assert.equal(h.calls.reserve, 0);
+  assert.equal(h.calls.fetch.length, 0);
+  assert.equal(h.calls.debits.length, 0);
+  assert.equal(h.calls.logs[0]?.event, 'persona_model_price_missing');
+});

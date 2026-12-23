@@ -7,16 +7,30 @@
  * only usable here once its exact id has a profile that was probed against the live API.
  * A model's name or version number says nothing about which parameters it accepts.
  *
- * CONFIGURATION SET: usage is billed with OPENAI_COST_INPUT_PER_1M_USD and
- * OPENAI_COST_OUTPUT_PER_1M_USD (src/lib/billing/openaiCost.ts) regardless of the model,
- * and both default to 0. OPENAI_MODEL and the two rates must therefore be changed
- * together — when switching models and when rolling back.
+ * PRICES: every model carries its list price here, and usage is billed with it.
+ * OPENAI_COST_INPUT_PER_1M_USD and OPENAI_COST_OUTPUT_PER_1M_USD override it when both are
+ * positive (src/lib/billing/openaiCost.ts), regardless of the model. While they are set,
+ * change or remove them together with OPENAI_MODEL.
  */
 export const DEFAULT_OPENAI_CHAT_MODEL = 'gpt-5.6-terra';
 
 type ChatModelProfile = 'reasoning_none' | 'classic';
 
-/** Probed 2026-12-11. Add a model only together with a verified profile. */
+/** USD per one million tokens. */
+export type ChatModelPrice = { inputPer1MUsd: number; outputPer1MUsd: number };
+
+/** Standard list prices from OpenAI's model pages, checked 2026-12-23. */
+const CHAT_MODEL_PRICES = new Map<string, ChatModelPrice>([
+  ['gpt-5.6-terra', { inputPer1MUsd: 2, outputPer1MUsd: 12 }],
+  ['gpt-4o-mini', { inputPer1MUsd: 0.15, outputPer1MUsd: 0.6 }],
+  ['gpt-4.1-mini', { inputPer1MUsd: 0.4, outputPer1MUsd: 1.6 }],
+]);
+
+export function getChatModelPrice(model: string): ChatModelPrice | null {
+  return CHAT_MODEL_PRICES.get(model) ?? null;
+}
+
+/** Probed 2026-12-11. Add a model only together with a verified profile and a price above. */
 const CHAT_MODEL_PROFILES = new Map<string, ChatModelProfile>([
   // Rejects `max_tokens`; accepts a non-default `temperature` only with reasoning_effort 'none'.
   ['gpt-5.6-terra', 'reasoning_none'],

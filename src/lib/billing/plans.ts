@@ -91,6 +91,11 @@ export function creditsFromCostMicros(costMicros: number): number {
   return Math.ceil(costMicros / CREDIT_MICROS);
 }
 
+/** Credits charged for one AI usage: never free, even if the recorded cost is 0. */
+export function creditsToDebit(costMicros: number): number {
+  return Math.max(1, creditsFromCostMicros(costMicros));
+}
+
 export function microsFromCredits(credits: number): number {
   if (!Number.isFinite(credits) || credits <= 0) return 0;
   return Math.round(credits) * CREDIT_MICROS;

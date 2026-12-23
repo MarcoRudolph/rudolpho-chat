@@ -102,6 +102,14 @@ test('review #7-#15 concurrency', { skip }, async (t) => {
     assert.equal(cycle?.creditsUsed, 40);
   });
 
+  await t.test('a debit with a recorded cost of 0 still charges one credit', async () => {
+    const userId = await newUser();
+    const result = await debit(userId, `zero-${userId}`, 0);
+    assert.equal(result.creditsDebited, 1);
+    const [cycle] = await db.select().from(userBillingCycles).where(eq(userBillingCycles.userId, userId));
+    assert.equal(cycle?.creditsUsed, 1);
+  });
+
   await t.test('#7 persona quota holds under concurrency', async () => {
     const userId = await newUser();
     const limit = PERSONA_GENERATIONS_PER_DAY.free;

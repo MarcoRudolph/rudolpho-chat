@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildSystemPrompt,
+  generateAiReply,
   normalizePersona,
   personaToPrompt,
   type NormalizedPersona,
@@ -75,4 +76,26 @@ test('the persona profile JSON never carries the transparency switch', () => {
   );
   assert.ok(!json.includes('transparencyMode'));
   assert.ok(json.includes('Eden Roberts'));
+});
+
+test('a reply has a cost even when the env rates are missing', async (t) => {
+  delete process.env.OPENAI_MODEL;
+  delete process.env.OPENAI_COST_INPUT_PER_1M_USD;
+  delete process.env.OPENAI_COST_OUTPUT_PER_1M_USD;
+  process.env.OPENAI_USD_TO_EUR = '0.92';
+  const previousKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'sk-test';
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousKey;
+  });
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      choices: [{ message: { content: 'Hallo!' } }],
+      usage: { prompt_tokens: 892, completion_tokens: 22, total_tokens: 914 },
+    })
+  );
+  const reply = await generateAiReply('system', [], 'Hi', { maxReplyChars: 100 });
+  // (892/1e6*2 + 22/1e6*12) * 0.92 = 0.00188416 EUR
+  assert.equal(reply.apiCostMicros, 1_884);
 });

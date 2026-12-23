@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { db } from '@/drizzle';
 import { personas } from '@/drizzle/schema/personas';
-import { calculateMessageCostMicros } from '@/lib/billing/openaiCost';
+import { calculateMessageCostMicros, requireModelPrice } from '@/lib/billing/openaiCost';
 import {
   clampPersonaReplyText,
   maxCompletionTokensForPersonaReply,
@@ -200,6 +200,7 @@ export async function generateAiReply(
   const lengthRule = `Reply length: your entire message must be between 1 and ${maxReplyChars} characters inclusive. Never exceed ${maxReplyChars} characters. Count spaces and punctuation.`;
 
   const model = getOpenAiChatModel();
+  requireModelPrice(model); // no price, no request: the reply could not be billed
   const messages = [
     { role: 'system', content: `${systemPrompt}\n${lengthRule}` },
     ...history.map((item) => ({ role: item.role, content: item.content })),
@@ -251,10 +252,13 @@ export async function generateAiReply(
     (Number.isFinite(promptTokens) && Number.isFinite(completionTokens)
       ? promptTokens + completionTokens
       : 0);
-  const apiCostMicros = calculateMessageCostMicros({
-    promptTokens: Math.max(0, promptTokens),
-    completionTokens: Math.max(0, completionTokens),
-  });
+  const apiCostMicros = calculateMessageCostMicros(
+    {
+      promptTokens: Math.max(0, promptTokens),
+      completionTokens: Math.max(0, completionTokens),
+    },
+    model
+  );
 
   return {
     replyText: content,

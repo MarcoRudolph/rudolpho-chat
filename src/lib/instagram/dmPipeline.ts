@@ -9,6 +9,7 @@ import {
 } from '@/drizzle/schema/instagram';
 import { estimateMessageCostMicros } from '@/lib/billing/openaiCost';
 import { creditsFromCostMicros, getPersonaReplyMaxChars, normalizePlan } from '@/lib/billing/plans';
+import { getOpenAiChatModel } from '@/lib/persona/openaiModel';
 import { canAffordEstimatedMessage } from '@/lib/billing/service';
 import { deliverOutboundReply } from '@/lib/outbound/outboundReplies';
 import { isDmAutorespondEnabled } from '@/lib/autorespond/settings';
@@ -604,7 +605,7 @@ export async function processIncomingDm(input: DmOrchestrationInput): Promise<vo
           metadata: {
             requiredCredits: affordability.requiredCredits,
             remainingCredits: affordability.remainingCredits,
-            estimatedCredits: creditsFromCostMicros(estimateMessageCostMicros()),
+            estimatedCredits: creditsFromCostMicros(estimateMessageCostMicros(getOpenAiChatModel())),
           },
         });
         return null;

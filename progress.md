@@ -29,3 +29,5 @@
 - 2026-12-22 16:56 UTC - State: the persona skills are committed locally and not deployed at the time of this entry.
 - 2026-12-22 16:56 UTC - Open: no account is on a paid plan. The paid path of the skills is covered by unit tests only; the browser check with a paid account is still to do.
 - 2026-12-22 16:56 UTC - Open: `getUserPlan` accepts only `active` rows in `subscriptions`; a `trialing` one counts as paid only through the fallback to the `users` row, while `/api/subscription` accepts both statuses.
+- 2026-12-23 09:39 UTC - Cause of credits staying at 0: the two OpenAI cost variables were not set on the Worker, so every usage was billed at 0. Set to 2 (input) and 12 (output) at 09:35 UTC, the list price of `gpt-5.6-terra`. Usage recorded before that stays at 0.
+- 2026-12-23 09:39 UTC - Fix (not deployed at the time of this entry): prices are in `src/lib/persona/openaiModel.ts`, the variables only override them; a model without a price is refused before the provider call; every usage costs at least 1 credit (`creditsToDebit`).

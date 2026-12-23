@@ -6,7 +6,7 @@ import { billingLedger, userBillingCycles } from '@/drizzle/schema/billing';
 import {
   BILLING_PLAN_CONFIG,
   BillingPlan,
-  creditsFromCostMicros,
+  creditsToDebit,
   microsFromCredits,
   normalizePlan,
 } from './plans';
@@ -210,7 +210,7 @@ export async function recordUsageDebit(input: {
   metadata?: Record<string, unknown>;
 }): Promise<{ ok: boolean; creditsDebited: number; remainingCredits: number }> {
   const cycle = await ensureBillingCycle(input.userId);
-  const creditsDebited = creditsFromCostMicros(input.apiCostMicros);
+  const creditsDebited = creditsToDebit(input.apiCostMicros);
 
   try {
     return await db.transaction(async (tx) => {

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   DEFAULT_OPENAI_CHAT_MODEL,
   buildChatCompletionParams,
+  getChatModelPrice,
   getOpenAiChatModel,
 } from './openaiModel';
 
@@ -47,4 +48,12 @@ test('an unknown model never receives a profile because of its name', () => {
   for (const name of ['gpt-6-example', 'gpt-5.6-terra-2', 'toString']) {
     assert.throws(() => buildChatCompletionParams(name, budget), /unsupported_openai_chat_model/, name);
   }
+});
+
+test('every selectable model has a positive price in code', () => {
+  for (const name of ['gpt-5.6-terra', 'gpt-4o-mini', 'gpt-4.1-mini']) {
+    const price = getChatModelPrice(name);
+    assert.ok(price && price.inputPer1MUsd > 0 && price.outputPer1MUsd > 0, name);
+  }
+  assert.equal(getChatModelPrice('toString'), null);
 });
