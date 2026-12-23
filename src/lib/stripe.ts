@@ -16,10 +16,10 @@ if (process.env.STRIPE_SECRET_KEY) {
 
 export { stripe };
 
-// Price mapping
+// Price mapping. Trimmed because a pasted variable can end in a newline.
 const PRICE_MAP = {
-  PRO_MONTHLY: process.env.NEXT_PUBLIC_STRIPE_PRICE_PRO,
-  MAX_MONTHLY: process.env.NEXT_PUBLIC_STRIPE_PRICE_MAX,
+  PRO_MONTHLY: process.env.NEXT_PUBLIC_STRIPE_PRICE_PRO?.trim(),
+  MAX_MONTHLY: process.env.NEXT_PUBLIC_STRIPE_PRICE_MAX?.trim(),
 };
 
 export function mapPriceToPlan(priceId: string | null): 'free' | 'pro' | 'max' {

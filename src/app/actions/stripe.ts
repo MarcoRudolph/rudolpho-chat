@@ -94,7 +94,8 @@ export async function createSubscriptionCheckout(
 
     return { url: session.url! };
   } catch (error) {
-    console.error('Error creating checkout session:', error);
+    // Workers logs print only the stack of an Error, so the reason has to be logged as text.
+    console.error('Error creating checkout session:', error instanceof Error ? error.message : String(error), error);
     throw new Error('Failed to create checkout session');
   }
 }
