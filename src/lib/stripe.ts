@@ -6,6 +6,11 @@ let stripe: Stripe | null = null;
 if (process.env.STRIPE_SECRET_KEY) {
   stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
     apiVersion: '2024-06-20',
+    // Stripe's default Node client never sends its request on Cloudflare Workers: it waits for a
+    // `secureConnect` event that does not fire. `no-store` keeps Next from caching Stripe reads.
+    httpClient: Stripe.createFetchHttpClient((input: RequestInfo | URL, init?: RequestInit) =>
+      fetch(input, { ...init, cache: 'no-store' })
+    ),
   });
 }
 

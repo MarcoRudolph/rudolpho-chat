@@ -8,6 +8,8 @@ import PricingCard from '@/components/PricingCard';
 import { createClient } from '@/lib/auth/supabaseClient.client';
 import { authedFetch } from '@/lib/auth/authedFetch';
 
+const CHECKOUT_TIMEOUT_MS = 30_000;
+
 const PricingPage = () => {
   const router = useRouter();
   const [checkoutLoading, setCheckoutLoading] = useState<'pro' | 'max' | null>(null);
@@ -33,6 +35,7 @@ const PricingPage = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId, plan }),
+        signal: AbortSignal.timeout(CHECKOUT_TIMEOUT_MS),
       });
       const data = await response.json();
       if (!response.ok || !data?.url) {
